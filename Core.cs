@@ -131,6 +131,8 @@ namespace KriisLauncher
         public bool hd = true;
         public string invite = "";   // v1.1: invite code for players outside the home network
         public bool auto = true;     // v1.3: keep the launcher and game up to date automatically
+        public bool saveLogin;       // v1.4: "Save my sign-in" ticked
+        public string savedUser = "", savedPass = "";   // savedPass = DPAPI (CurrentUser) blob, base64 - never plain text
         static string File_ => Path.Combine(App.Dir, "settings.json");
 
         public static Settings Load()
@@ -144,6 +146,8 @@ namespace KriisLauncher
                     if (App.Str(d, "path") != "") s.path = App.Str(d, "path");
                     if (d.ContainsKey("hd") && d["hd"] is bool b) s.hd = b;
                     s.invite = App.Str(d, "invite");
+                    if (d.ContainsKey("saveLogin") && d["saveLogin"] is bool sl) s.saveLogin = sl;
+                    s.savedUser = App.Str(d, "savedUser"); s.savedPass = App.Str(d, "savedPass");
                     if (d.ContainsKey("auto") && d["auto"] is bool au) s.auto = au;
                 }
             }
@@ -156,9 +160,22 @@ namespace KriisLauncher
             try
             {
                 Directory.CreateDirectory(App.Dir);
-                File.WriteAllText(File_, App.Json().Serialize(new Dictionary<string, object> { ["path"] = path, ["hd"] = hd, ["invite"] = invite, ["auto"] = auto }), Encoding.ASCII);
+                File.WriteAllText(File_, App.Json().Serialize(new Dictionary<string, object> { ["path"] = path, ["hd"] = hd, ["invite"] = invite, ["auto"] = auto, ["saveLogin"] = saveLogin, ["savedUser"] = savedUser, ["savedPass"] = savedPass }), Encoding.ASCII);
             }
             catch (Exception e) { App.Log("settings save failed: " + e.Message); }
+        }
+    }
+
+    // v1.4: saved sign-in. Windows DPAPI, CurrentUser scope: only this Windows account on this PC can decrypt it.
+    static class Secret
+    {
+        static readonly byte[] Entropy = Encoding.UTF8.GetBytes("KriisLauncher/login/v1");
+        public static string Protect(string plain) =>
+            string.IsNullOrEmpty(plain) ? "" : Convert.ToBase64String(ProtectedData.Protect(Encoding.UTF8.GetBytes(plain), Entropy, DataProtectionScope.CurrentUser));
+        public static string Unprotect(string blob)
+        {
+            try { return string.IsNullOrEmpty(blob) ? "" : Encoding.UTF8.GetString(ProtectedData.Unprotect(Convert.FromBase64String(blob), Entropy, DataProtectionScope.CurrentUser)); }
+            catch { return ""; }
         }
     }
 

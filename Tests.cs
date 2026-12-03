@@ -70,6 +70,13 @@ namespace KriisLauncher
             Check("email ok", Policy.Email("player@example.com", "kriis") == null);
             Check("email bad", Policy.Email("player", "kriis") != null);
             Check("email no tld", Policy.Email("player@host", "kriis") != null);
+            // v1.4 saved sign-in: DPAPI round trip, never stored as plain text, tampered blob reads back as nothing
+            var blob = Secret.Protect("frost9wyrm");
+            Check("saved password round-trips", Secret.Unprotect(blob) == "frost9wyrm");
+            Check("saved password is not plain text", !blob.Contains("frost9wyrm") && !System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(blob)).Contains("frost9wyrm"));
+            var bad = Convert.FromBase64String(blob); bad[bad.Length / 2] ^= 0xFF;
+            Check("tampered saved password is rejected", Secret.Unprotect(Convert.ToBase64String(bad)) == "");
+            Check("empty stays empty", Secret.Protect("") == "" && Secret.Unprotect("") == "");
         }
 
         // ---------------- B: server ----------------

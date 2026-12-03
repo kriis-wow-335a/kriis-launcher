@@ -176,6 +176,7 @@ namespace KriisLauncher
                 lblRealm.Text = "Finding the Kriis server...";
                 await Task.Run(() => App.ResolveServer());
                 await RefreshRealm(); UpdateMode();
+                if (settings.saveLogin && settings.savedUser != "" && tPass.Text != "" && App.IsLan) await SignIn();
                 if (await SelfUpdate()) return;          // v1.3: the launcher updates itself first...
                 await AutoUpdateGame();                  // ...then the game files
             };
@@ -568,7 +569,10 @@ namespace KriisLauncher
             var lnkForgot = new LinkLabel { Text = "Forgot your password?", Location = new Point(270, 104), AutoSize = true, LinkColor = Ice };
             lblIn = new Label { Location = new Point(20, 144), Size = new Size(620, 24), Font = new Font(Font, FontStyle.Bold) };
             var inHint = Hint("Use your ACCOUNT NAME (the one you log in to the game with), not your email address.\nNo account yet? Open the Register tab.", 20, 176, 620, 44);
-            tIn.Controls.AddRange(new Control[] { tUser, tPass, btnLogin, lnkForgot, lblIn, inHint });
+            chkSave = new CheckBox { Text = "Save my sign-in on this PC (encrypted for your Windows account)", Location = new Point(390, 59), AutoSize = true, Checked = settings.saveLogin };
+            chkSave.CheckedChanged += (s, e) => { if (!chkSave.Checked) ForgetLogin("Saved sign-in removed from this PC."); else { settings.saveLogin = true; settings.Save(); } };
+            if (settings.saveLogin && settings.savedUser != "") { tUser.Text = settings.savedUser; tPass.Text = Secret.Unprotect(settings.savedPass); }
+            tIn.Controls.AddRange(new Control[] { tUser, tPass, btnLogin, lnkForgot, lblIn, inHint, chkSave });
 
             tReg.Controls.Add(Lbl("Account name", 20, 20, 120)); rUser = new TextBox { Location = new Point(150, 17), Size = new Size(240, 26) };
             tReg.Controls.Add(Lbl("Email", 20, 52, 120)); rEmail = new TextBox { Location = new Point(150, 49), Size = new Size(240, 26) };
@@ -622,7 +626,7 @@ namespace KriisLauncher
             pnlIn.Controls.AddRange(new Control[] { lblAcct, btnRefresh, btnLogout, inTabs });
 
             var btnDash = Btn("Open the web dashboard", 10, 398, 190, 30); btnDash.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
-            var note = Hint("Passwords go to the Kriis server only and are never saved on this PC.", 210, 405, 470, 22); note.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
+            var note = Hint("Your password is only kept if you tick \"Save my sign-in\" - then encrypted for your Windows account.", 210, 405, 470, 22); note.AutoSize = true; note.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
             var host = new Panel { Location = new Point(0, 0), Size = new Size(688, 392), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom };
             host.Controls.AddRange(new Control[] { pnlOut, pnlIn });
             p.Controls.AddRange(new Control[] { host, btnDash, note });
@@ -642,7 +646,25 @@ namespace KriisLauncher
             btnDash.Click += (s, e) => Process.Start(App.Server + "/wow/");
         }
 
+        CheckBox chkSave;
+
         void ShowSignedIn() { pnlOut.Visible = false; pnlIn.Visible = true; }
+
+        // v1.4: honour "Save my sign-in": ticked = keep name + encrypted password (+ the game's own account-name box); unticked = keep nothing
+        void RememberLogin(string user, string pw)
+        {
+            if (!chkSave.Checked) { ForgetLogin(null); return; }
+            settings.saveLogin = true; settings.savedUser = user; settings.savedPass = Secret.Protect(pw); settings.Save();
+            try { if (File.Exists(Path.Combine(GamePath, "Wow.exe"))) Game.WriteConfig(GamePath, new Dictionary<string, string> { ["accountName"] = user }); } catch (Exception ex) { App.Log("accountName: " + ex.Message); }
+        }
+
+        void ForgetLogin(string message)
+        {
+            bool had = settings.savedUser != "" || settings.savedPass != "";
+            settings.saveLogin = false; settings.savedUser = ""; settings.savedPass = ""; settings.Save();
+            try { if (had && File.Exists(Game.ConfigPath(GamePath))) Game.WriteConfig(GamePath, new Dictionary<string, string> { ["accountName"] = "" }); } catch { }
+            if (message != null) lblIn.Text = message;
+        }
 
         // v1.1: home network / Tailscale = everything; outside = public site: no sign-in there (Chris: no logins on the public site)
         void UpdateMode()
@@ -684,7 +706,9 @@ namespace KriisLauncher
                 var j = await Task.Run(() => api.Call("/api/wow/me/login", new Dictionary<string, object> { ["user"] = u, ["pass"] = pw }));
                 api.Session = App.Str(j, "session"); api.User = App.Str(j, "user"); api.Gm = (int)App.Num(j, "gm");
                 if (api.Session == "") throw new Exception("the server did not start a session");
-                tPass.Clear(); lblIn.Text = "";
+                RememberLogin(u, pw);
+                if (!chkSave.Checked) tPass.Clear();
+                lblIn.Text = "";
                 ShowSignedIn();
                 await LoadInfo();
                 App.Log("signed in as " + api.User);
@@ -760,6 +784,7 @@ namespace KriisLauncher
                 xPass.Clear(); xPass2.Clear(); xCode.Clear();
                 tUser.Text = App.Str(j, "user") != "" ? App.Str(j, "user") : (who.Contains("@") ? "" : who);
                 acctOutTabs.SelectedIndex = 0;
+                if (settings.saveLogin && settings.savedUser.Equals(tUser.Text, StringComparison.OrdinalIgnoreCase)) { settings.savedPass = ""; settings.Save(); tPass.Clear(); }
                 lblIn.Text = "Password changed - sign in with the new one (it works in the game too).";
                 tPass.Focus();
             }
@@ -778,6 +803,7 @@ namespace KriisLauncher
             {
                 var j = await Task.Run(() => api.Call("/api/wow/me/password", new Dictionary<string, object> { ["old"] = o, ["new"] = n }));
                 tOld.Clear(); tNew.Clear(); tNew2.Clear();
+                if (settings.saveLogin && settings.savedUser.Equals(api.User, StringComparison.OrdinalIgnoreCase)) RememberLogin(api.User, n);
                 MessageBox.Show(this, App.Str(j, "msg") != "" ? App.Str(j, "msg") : "Password changed.", "Change password");
             }
             catch (Exception ex) { HandleSessionError(ex is ApiError ae && ae.Code == 401 ? ex : new Exception("Couldn't change it: " + ex.Message)); }
