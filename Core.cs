@@ -19,9 +19,33 @@ namespace KriisLauncher
 {
     static class App
     {
-        public const string Server = "http://192.168.8.109:7393";
-        public const string Realm = "192.168.8.109";
-        public const string Version = "1.0.2";
+        // v1.1: two ways in. At home / on Tailscale: the LAN server (all features). Outside: the public site (game files with an
+        // invite code, register, realm status; no sign-in - /api/wow/me is LAN-only by Chris's rule "no logins on the public site").
+        public const string LanServer = "http://192.168.8.109:7393", PublicServer = "https://wow.wernercd.com";
+        public const string LanRealm = "192.168.8.109", PublicRealm = "wow.wernercd.com";
+        public static string Server = LanServer;
+        public static bool IsLan => Server == LanServer;
+        public static string Realm => IsLan ? LanRealm : PublicRealm;
+        public static string Invite = "";          // X-Kriis-Invite for game files from outside (settings.invite)
+        public const string Version = "1.1.0";
+
+        // pick the LAN server if it answers within 3 s, else the public one (also if that fails - errors then say so)
+        public static string ResolveServer()
+        {
+            foreach (var s in new[] { LanServer, PublicServer })
+            {
+                try
+                {
+                    var req = (HttpWebRequest)WebRequest.Create(s + "/api/wow/public");
+                    req.Timeout = 3000; req.UserAgent = "KriisLauncher/" + Version;
+                    using var r = (HttpWebResponse)req.GetResponse();
+                    if ((int)r.StatusCode < 400) { Server = s; Log("server: " + s); return s; }
+                }
+                catch (Exception e) { Log("server " + s + " not reachable: " + e.Message); }
+            }
+            Server = LanServer;
+            return null;
+        }
         public static readonly string Dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "KriisLauncher");
         public static readonly string LogDir = Path.Combine(Dir, "logs");
         static readonly object logLock = new object();
@@ -48,11 +72,21 @@ namespace KriisLauncher
             foreach (var o in (IEnumerable)v) if (o is Dictionary<string, object> x) yield return x;
         }
 
-        public static WebClient Web()
+        public static WebClient Web() => new KWeb { Encoding = Encoding.UTF8 };
+
+        // every request carries the user agent and, when set, the invite code (needed for game files from outside)
+        class KWeb : WebClient
         {
-            var w = new WebClient { Encoding = Encoding.UTF8 };
-            w.Headers[HttpRequestHeader.UserAgent] = "KriisLauncher/" + Version;
-            return w;
+            protected override WebRequest GetWebRequest(Uri address)
+            {
+                var r = base.GetWebRequest(address);
+                if (r is HttpWebRequest h)
+                {
+                    h.UserAgent = "KriisLauncher/" + Version;
+                    if (Invite != "" && address.Host.EndsWith("wernercd.com", StringComparison.OrdinalIgnoreCase)) h.Headers["X-Kriis-Invite"] = Invite;
+                }
+                return r;
+            }
         }
 
         public static void Archive(string file, string why)
@@ -78,6 +112,7 @@ namespace KriisLauncher
     {
         public string path = @"C:\Games\WoW-3.3.5a";
         public bool hd = true;
+        public string invite = "";   // v1.1: invite code for players outside the home network
         static string File_ => Path.Combine(App.Dir, "settings.json");
 
         public static Settings Load()
@@ -90,6 +125,7 @@ namespace KriisLauncher
                     var d = App.ParseObj(File.ReadAllText(File_));
                     if (App.Str(d, "path") != "") s.path = App.Str(d, "path");
                     if (d.ContainsKey("hd") && d["hd"] is bool b) s.hd = b;
+                    s.invite = App.Str(d, "invite");
                 }
             }
             catch { }
@@ -101,7 +137,7 @@ namespace KriisLauncher
             try
             {
                 Directory.CreateDirectory(App.Dir);
-                File.WriteAllText(File_, App.Json().Serialize(new Dictionary<string, object> { ["path"] = path, ["hd"] = hd }), Encoding.ASCII);
+                File.WriteAllText(File_, App.Json().Serialize(new Dictionary<string, object> { ["path"] = path, ["hd"] = hd, ["invite"] = invite }), Encoding.ASCII);
             }
             catch (Exception e) { App.Log("settings save failed: " + e.Message); }
         }
@@ -223,7 +259,11 @@ namespace KriisLauncher
             catch (Exception e)
             {
                 r.Error = e.Message;
-                report(-1, "Problem: " + e.Message);
+                // v1.1: from outside, game files need an invite (403) - say so plainly
+                if (e is WebException we && we.Response is HttpWebResponse hr && (int)hr.StatusCode == 403)
+                    r.Error = App.Invite == "" ? "you're outside the home network - type your invite code (from Chris) and try again"
+                                               : "the invite code was not accepted (used up, expired or mistyped) - ask Chris for a new one";
+                report(-1, "Problem: " + r.Error);
                 App.Log("sync error: " + e);
             }
             return r;
@@ -338,16 +378,22 @@ namespace KriisLauncher
             byte[] dll = null; string from;
             using (var w = App.Web())
             {
-                try { dll = w.DownloadData(App.Server + "/wow/extras/dxvk-x32-d3d9.dll"); from = "the Kriis server"; }
+                try
+                {
+                    // v1.1: the pinned, vetted copy OKPC hosts (dxvk 3.2 x32), checked against its published sha256
+                    dll = w.DownloadData(App.Server + "/wow/extras/dxvk-x32-d3d9.dll");
+                    var want = w.DownloadString(App.Server + "/wow/extras/dxvk-x32-d3d9.dll.sha256").Trim().Split(' ', '\t')[0].ToLowerInvariant();
+                    var got = BitConverter.ToString(SHA256.Create().ComputeHash(dll)).Replace("-", "").ToLowerInvariant();
+                    if (want.Length == 64 && got != want) throw new Exception("the DXVK download from the Kriis server failed its checksum - try again");
+                    from = "the Kriis server (dxvk 3.2, checksum ok)";
+                }
                 catch (WebException)
                 {
                     say("Getting DXVK from GitHub (doitsujin/dxvk, latest release)...");
                     ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
-                    w.Headers[HttpRequestHeader.UserAgent] = "KriisLauncher/" + App.Version;
                     var rel = App.ParseObj(w.DownloadString("https://api.github.com/repos/doitsujin/dxvk/releases/latest"));
                     var asset = App.Arr(rel, "assets").FirstOrDefault(a => App.Str(a, "name").EndsWith(".tar.gz") && !App.Str(a, "name").Contains("native"));
                     if (asset == null) throw new Exception("no DXVK download found on GitHub");
-                    w.Headers[HttpRequestHeader.UserAgent] = "KriisLauncher/" + App.Version;
                     var tgz = w.DownloadData(App.Str(asset, "browser_download_url"));
                     dll = TarGzFile(tgz, "/x32/d3d9.dll");
                     from = "GitHub " + App.Str(rel, "tag_name");

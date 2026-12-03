@@ -75,6 +75,7 @@ namespace KriisLauncher
         static int SelfTest(string root, string report)
         {
             var o = new List<string> { "Kriis Launcher " + App.Version + " selftest " + DateTime.Now.ToString("s"), "folder: " + root };
+            o.Add("server: " + (App.ResolveServer() ?? "none reachable") + " (lan=" + App.IsLan + ", realm " + App.Realm + ")");
             try
             {
                 o.Add("Wow.exe: " + (Game.ExeVersion(root) ?? "missing"));
@@ -104,7 +105,7 @@ namespace KriisLauncher
         CancellationTokenSource cts;
 
         // install tab
-        Label lblRealm, lblStatus; TextBox txtPath; CheckBox chkHD; Button btnSync, btnCheck, btnStop, btnPlay; ProgressBar bar;
+        Label lblRealm, lblStatus; TextBox txtPath, txtInvite; CheckBox chkHD; Button btnSync, btnCheck, btnStop, btnPlay; ProgressBar bar;
         // configure tab
         ListView lvChecks; CheckBox chkLaa, chkVulkan; CheckedListBox tweaks; Label lblCfg;
         // add-ons tab
@@ -121,7 +122,7 @@ namespace KriisLauncher
             ("Skip the intro movie", new[] { "movie", "0" }),
             ("Don't block out-of-date add-ons", new[] { "checkAddonVersion", "0" }),
             ("Skip the EULA / terms screens", new[] { "readEULA", "1", "readTOS", "1", "readTerminationWithoutNotice", "1" }),
-            ("English (US) client and realm list", new[] { "locale", "enUS", "realmList", App.Realm }),
+            ("English (US) client and realm list", new[] { "locale", "enUS", "realmList", "{realm}" }),
         };
 
         public MainForm()
@@ -150,12 +151,13 @@ namespace KriisLauncher
                 if (tabs.SelectedTab == tCfg) RunChecks();
                 if (tabs.SelectedTab == tAdd) LoadAccounts();
             };
-            Shown += async (s, e) => await RefreshRealm();
+            Shown += async (s, e) => { lblRealm.Text = "Finding the Kriis server..."; await Task.Run(() => App.ResolveServer()); await RefreshRealm(); UpdateMode(); };
             FormClosing += (s, e) => { cts?.Cancel(); SaveSettings(); };
         }
 
         string GamePath => txtPath.Text.Trim();
-        void SaveSettings() { settings.path = GamePath; settings.hd = chkHD.Checked; settings.Save(); }
+        void SaveSettings() { settings.path = GamePath; settings.hd = chkHD.Checked; settings.invite = txtInvite.Text.Trim(); App.Invite = settings.invite; settings.Save(); }
+        static string TV(string v) => v == "{realm}" ? App.Realm : v;
 
         static Button Btn(string text, int x, int y, int w = 130, int h = 34) => new Button { Text = text, Location = new Point(x, y), Size = new Size(w, h) };
         static Label Lbl(string text, int x, int y, int w = 640, int h = 20) => new Label { Text = text, Location = new Point(x, y), Size = new Size(w, h) };
@@ -168,7 +170,13 @@ namespace KriisLauncher
             var lblPath = Lbl("Game folder", 14, 48, 200);
             txtPath = new TextBox { Location = new Point(14, 70), Size = new Size(540, 26), Text = settings.path, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
             var btnBrowse = Btn("Browse...", 562, 68, 100, 30); btnBrowse.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-            chkHD = new CheckBox { Text = "Include the HD pack (better models and lighting, about 3 GB)", Location = new Point(14, 106), AutoSize = true, Checked = settings.hd };
+            chkHD = new CheckBox { Text = "Include the HD pack (better models, lighting; ~3 GB)", Location = new Point(14, 106), AutoSize = true, Checked = settings.hd };
+            // v1.1: invite code - only needed outside the home network / Tailscale (game files ask for it there)
+            var lblInv = Lbl("Invite code", 404, 108, 84); lblInv.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            txtInvite = new TextBox { Location = new Point(490, 104), Size = new Size(172, 26), Text = settings.invite, Anchor = AnchorStyles.Top | AnchorStyles.Right };
+            App.Invite = settings.invite;
+            new ToolTip().SetToolTip(txtInvite, "Only needed when you're NOT on Chris's home network or Tailscale. Chris (or a GM) gives you one.");
+            p.Controls.AddRange(new Control[] { lblInv, txtInvite });
             btnSync = Btn("Install / Update", 14, 142, 150, 40);
             btnCheck = Btn("Check files", 172, 142, 120, 40);
             btnStop = Btn("Stop", 300, 142, 80, 40); btnStop.Enabled = false;
@@ -286,7 +294,7 @@ namespace KriisLauncher
             {
                 var set = new Dictionary<string, string>();
                 for (int i = 0; i < tweaks.Items.Count; i++)
-                    if (tweaks.GetItemChecked(i)) { var kv = TweakList[i].kv; for (int k = 0; k < kv.Length; k += 2) set[kv[k]] = kv[k + 1]; }
+                    if (tweaks.GetItemChecked(i)) { var kv = TweakList[i].kv; for (int k = 0; k < kv.Length; k += 2) set[kv[k]] = TV(kv[k + 1]); }
                 if (set.Count == 0) throw new Exception("tick at least one setting");
                 Game.WriteConfig(GamePath, set);
                 lblCfg.Text = $"Saved {set.Count} settings (backup in WTF\\archive).";
@@ -335,7 +343,7 @@ namespace KriisLauncher
             for (int i = 0; i < TweakList.Length; i++)
             {
                 var kv = TweakList[i].kv; bool all = true;
-                for (int k = 0; k < kv.Length; k += 2) if (!cfg.TryGetValue(kv[k], out var v) || v != kv[k + 1]) all = false;
+                for (int k = 0; k < kv.Length; k += 2) if (!cfg.TryGetValue(kv[k], out var v) || v != TV(kv[k + 1])) all = false;
                 tweaks.SetItemChecked(i, all);
             }
             var lnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "WoW 3.3.5a (Kriis).lnk");
@@ -351,7 +359,7 @@ namespace KriisLauncher
             {
                 ("Login server 3724", Game.TcpOpen(App.Realm, 3724)),
                 ("World server 8085", Game.TcpOpen(App.Realm, 8085)),
-                ("Web server 7393", Game.TcpOpen(App.Realm, 7393)),
+                (App.IsLan ? "Web server 7393" : "Web server 443", App.IsLan ? Game.TcpOpen(App.Realm, 7393) : Game.TcpOpen(App.Realm, 443)),
             });
             foreach (var (n, ok) in results) AddCheck(n, ok, ok ? "reachable at " + App.Realm : "no answer - on the home network or Tailscale?");
             await RefreshRealm();
@@ -537,6 +545,17 @@ namespace KriisLauncher
 
         void ShowSignedIn() { pnlOut.Visible = false; pnlIn.Visible = true; }
 
+        // v1.1: home network / Tailscale = everything; outside = public site: no sign-in there (Chris: no logins on the public site)
+        void UpdateMode()
+        {
+            bool lan = App.IsLan;
+            btnLogin.Enabled = lan; tUser.Enabled = lan; tPass.Enabled = lan;
+            if (!lan) lblIn.Text = "Sign-in works on Chris's home network or Tailscale only. You can still Register (with an invite) and play.";
+            else if (lblIn.Text.StartsWith("Sign-in works")) lblIn.Text = "";
+            if (rInvite.Text == "") rInvite.Text = settings.invite;
+            Text = "Kriis Launcher - WoW 3.3.5a" + (lan ? "" : "  (outside the home network: " + App.PublicServer.Replace("https://", "") + ")");
+        }
+
         void ShowSignedOut(string why)
         {
             api.Session = ""; api.User = ""; api.Gm = -1;
@@ -597,7 +616,8 @@ namespace KriisLauncher
                 var body = new Dictionary<string, object> { ["user"] = u, ["pass"] = pw };
                 if (inv != "") body["invite"] = inv;
                 var j = await Task.Run(() => api.Call("/api/wow/register", body));
-                rPass.Clear(); rPass2.Clear(); rInvite.Clear(); lblReg.Text = "";
+                rPass.Clear(); rPass2.Clear(); lblReg.Text = "";
+                if (inv != "") { txtInvite.Text = inv; SaveSettings(); }   // v1.1: the same code unlocks game files from outside
                 tUser.Text = u; tPass.Clear();
                 acctOutTabs.SelectedIndex = 0;
                 lblIn.Text = (App.Str(j, "msg") != "" ? App.Str(j, "msg") : "Account " + u + " created.") + " Sign in with your new password.";
