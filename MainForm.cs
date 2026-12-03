@@ -49,6 +49,7 @@ namespace KriisLauncher
                 if (!m.StartsWith("Checking")) o.Add($"{p,4}% {m}");
             }, cts.Token);
             o.Add($"result: ok={r.Ok} need={r.Need} bytes={r.NeedBytes} cancelled={r.Cancelled} error={r.Error ?? "-"}");
+            if (r.Error == null) o.Add("default-off: " + Game.ApplyDefaultOff(root) + " AddOns.txt file(s) changed");
             File.WriteAllLines(report, o);
             return r.Error == null ? 0 : 1;
         }
@@ -249,6 +250,7 @@ namespace KriisLauncher
             })), token));
             SetBusy(false);
             if (r.Error == null && !checkOnly && !r.Cancelled) { try { Game.SetRealm(root); } catch { } }
+            if (r.Error == null && !checkOnly) { try { Game.ApplyDefaultOff(root); } catch (Exception ex) { App.Log("default-off: " + ex.Message); } }
             return r;
         }
 
@@ -291,6 +293,7 @@ namespace KriisLauncher
                 if (r != null && r.Error != null && r.Error.Contains("invite")) return;   // outside without a valid invite
             }
             try { Game.SetRealm(GamePath); } catch (Exception ex) { App.Log("realm set failed: " + ex.Message); }
+            try { Game.ApplyDefaultOff(GamePath); } catch (Exception ex) { App.Log("default-off: " + ex.Message); }
             SaveSettings();
             Process.Start(new ProcessStartInfo(exe) { WorkingDirectory = GamePath, UseShellExecute = true });
             lblStatus.Text = "Starting the game... log in with your Kriis account name (not an email address).";
@@ -528,8 +531,9 @@ namespace KriisLauncher
         {
             lstAdd.Items.Clear();
             var t = TargetChars();
-            var off = t.Count > 0 ? Game.DisabledAddons(AddonsTxt(t[0])) : new HashSet<string>();
-            foreach (var a in Game.AddonFolders(GamePath)) lstAdd.Items.Add(a, !off.Contains(a));
+            var folders = Game.AddonFolders(GamePath);
+            var off = t.Count > 0 ? Game.DisabledAddons(AddonsTxt(t[0]), folders) : new HashSet<string>(folders.Where(Game.IsDefaultOff), StringComparer.OrdinalIgnoreCase);
+            foreach (var a in folders) lstAdd.Items.Add(a, !off.Contains(a));
             if (t.Count > 0) lblAdd.Text = $"{lstAdd.Items.Count} add-ons. Ticked = on for {(t.Count > 1 ? "all " + t.Count + " characters" : t[0])}. Save, then (re)start the game.";
         }
 

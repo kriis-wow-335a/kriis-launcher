@@ -568,16 +568,53 @@ namespace KriisLauncher
                 .OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToList();
         }
 
-        public static HashSet<string> DisabledAddons(string file)
+        // v1.5.2: add-ons that ship switched off (opt-in per character). ElvUI replaces the whole UI and overlaps Bagnon.
+        public static bool IsDefaultOff(string name) =>
+            name.Equals("ElvUI", StringComparison.OrdinalIgnoreCase) || name.StartsWith("ElvUI_", StringComparison.OrdinalIgnoreCase);
+
+        // names listed in AddOns.txt -> true = enabled
+        public static Dictionary<string, bool> AddonLines(string file)
         {
-            var off = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            if (!File.Exists(file)) return off;
+            var d = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+            if (!File.Exists(file)) return d;
             foreach (var l in File.ReadAllLines(file))
             {
                 var i = l.LastIndexOf(':');
-                if (i > 0 && l.Substring(i + 1).Trim().Equals("disabled", StringComparison.OrdinalIgnoreCase)) off.Add(l.Substring(0, i).Trim());
+                if (i > 0) d[l.Substring(0, i).Trim()] = !l.Substring(i + 1).Trim().Equals("disabled", StringComparison.OrdinalIgnoreCase);
             }
+            return d;
+        }
+
+        // folders given: a default-off add-on the file does not mention counts as off (that is what the launcher will write)
+        public static HashSet<string> DisabledAddons(string file, IEnumerable<string> folders = null)
+        {
+            var lines = AddonLines(file);
+            var off = new HashSet<string>(lines.Where(kv => !kv.Value).Select(kv => kv.Key), StringComparer.OrdinalIgnoreCase);
+            if (folders != null) foreach (var f in folders) if (IsDefaultOff(f) && !lines.ContainsKey(f)) off.Add(f);
             return off;
+        }
+
+        // write "<name>: disabled" for every installed default-off add-on a character's AddOns.txt does not mention yet.
+        // Never changes a line the player set. Returns the number of files changed.
+        public static int ApplyDefaultOff(string root)
+        {
+            var want = AddonFolders(root).Where(IsDefaultOff).ToList();
+            if (want.Count == 0) return 0;
+            int changed = 0;
+            foreach (var acct in Accounts(root))
+                foreach (var ch in Characters(root, acct))
+                {
+                    var f = Path.Combine(root, "WTF", "Account", acct, ch, "AddOns.txt");
+                    var lines = AddonLines(f);
+                    var add = want.Where(n => !lines.ContainsKey(n)).Select(n => n + ": disabled").ToList();
+                    if (add.Count == 0) continue;
+                    var text = File.Exists(f) ? File.ReadAllText(f) : "";
+                    if (text.Length > 0 && !text.EndsWith("\n")) text += "\r\n";
+                    File.WriteAllText(f, text + string.Join("\r\n", add) + "\r\n", Encoding.ASCII);
+                    App.Log($"{acct}\\{ch}: {string.Join(", ", add)} (ships switched off)");
+                    changed++;
+                }
+            return changed;
         }
 
         // ---- desktop shortcut ----

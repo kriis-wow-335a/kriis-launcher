@@ -92,6 +92,24 @@ namespace KriisLauncher
             var badWeb = F(); badWeb["lan_web_port"] = 0L;
             Check("facts: bad lan_web_port rejected", Facts.Apply(badWeb, "test") != null && Facts.LanWeb == 8080);
             Check("facts: file without lan_web_port keeps the last value", Facts.Apply(F(), "test") == null && Facts.LanWeb == 8080);
+            // v1.5.2 ElvUI ships switched off, never overriding the player's choice
+            var gr = Path.Combine(Path.GetTempPath(), "kl-defoff-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            try
+            {
+                foreach (var a in new[] { "ElvUI", "ElvUI_OptionsUI", "Bagnon", "WeakAuras" }) Directory.CreateDirectory(Path.Combine(gr, "Interface", "AddOns", a));
+                string c1 = Path.Combine(gr, "WTF", "Account", "ACC", "Kriis", "One"), c2 = Path.Combine(gr, "WTF", "Account", "ACC", "Kriis", "Two");
+                Directory.CreateDirectory(c1); Directory.CreateDirectory(c2);
+                File.WriteAllText(Path.Combine(c1, "AddOns.txt"), "Bagnon: enabled\r\nElvUI: enabled\r\n");   // player opted in to ElvUI
+                Check("default-off: changes the files that need it", Game.ApplyDefaultOff(gr) == 2);
+                var l1 = Game.AddonLines(Path.Combine(c1, "AddOns.txt")); var l2 = Game.AddonLines(Path.Combine(c2, "AddOns.txt"));
+                Check("default-off: player's ElvUI opt-in kept", l1["ElvUI"] && !l1["ElvUI_OptionsUI"] && l1["Bagnon"]);
+                Check("default-off: new character gets ElvUI off, others untouched", !l2["ElvUI"] && !l2["ElvUI_OptionsUI"] && !l2.ContainsKey("Bagnon") && !l2.ContainsKey("WeakAuras"));
+                Check("default-off: second run changes nothing", Game.ApplyDefaultOff(gr) == 0);
+                var c3 = Path.Combine(gr, "WTF", "Account", "ACC", "Kriis", "Three"); Directory.CreateDirectory(c3);
+                var off3 = Game.DisabledAddons(Path.Combine(c3, "AddOns.txt"), Game.AddonFolders(gr));
+                Check("default-off: Add-ons tab shows ElvUI unticked before the file exists", off3.Contains("ElvUI") && off3.Contains("ElvUI_OptionsUI") && !off3.Contains("Bagnon"));
+            }
+            finally { try { Directory.Delete(gr, true); } catch { } }
             (Facts.LanHost, Facts.PublicHost, Facts.LanRealmlist, Facts.PublicRealmlist, Facts.LanLogin, Facts.PublicLogin, Facts.LanWorld, Facts.PublicWorld, Facts.DxvkSha, Facts.Source) = keep;
             Facts.LanWeb = 7393;
         }
