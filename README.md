@@ -1,0 +1,53 @@
+# Kriis Launcher
+
+A small Windows launcher for **World of Warcraft 3.3.5a (Wrath of the Lich King)** on the private **Kriis** realm
+(AzerothCore + Playerbots). It installs and updates the game, configures it, manages add-ons and handles your account.
+
+- **Download:** [Releases](../../releases) → `KriisLauncher.exe` (about 90 KB). Also served by the Kriis server at `/wow/KriisLauncher.exe`.
+- **Needs:** Windows 10 or 11. It runs on .NET Framework 4.8, which is built into Windows, so there is nothing else to install.
+- **Not signed:** the first run of a downloaded copy may show Windows SmartScreen's "unknown publisher" box (More info → Run anyway).
+
+## Tabs
+
+| Tab | What it does |
+|---|---|
+| **Install game** | Realm status, game folder, HD pack on/off, **Install / Update** (downloads only missing or changed files, each checked by SHA-256), **Check files**, Stop, **PLAY**. An **invite code** field is used only outside the home network. |
+| **Configure** | Checks Wow.exe (3.3.5.12340), `realmlist.wtf`, the 4 GB patch, Vulkan and `Config.wtf`. Buttons: **Fix realm list**, **Check connection** (login 3724, world 8085, web), **Game icon on desktop**, **Launcher icon on desktop**. Options: **4 GB memory patch** and **Vulkan (DXVK 3.2)** on/off. Eight `Config.wtf` tweaks (windowed fullscreen, fps caps, view distance, 16x anisotropic, skip intro, add-on version check, EULA screens, locale/realm). |
+| **Add-ons** | Turn add-ons on or off **per character** (`WTF\Account\<acct>\<realm>\<char>\AddOns.txt`), or for all of an account's characters. |
+| **Account** | Signed out: **Sign in** and **Register** tabs. Signed in: **Characters** and **Change password**, Refresh, Sign out. Sign-in works at home or over Tailscale only. Register works anywhere (an invite code is needed from outside). |
+| **Links** | Kriis WoW home, wiki, game servers, the launcher's log folder. |
+
+## Rules it follows
+
+- **Nothing is ever deleted.** A replaced or removed file goes to an `archive\` folder beside it (`<name>.bak-<date>-<why>`).
+- A 4 GB-patched `Wow.exe` counts as up to date. Its hash is compared with the large-address bit and PE checksum zeroed (`norm_sha256` in the manifest).
+- The hash cache is `.kriis-sync-cache.json` in the game folder, the same format as the PowerShell `Kriis-WoW-Sync.ps1`.
+- Passwords go only to the Kriis server and are never saved. Settings and logs: `%APPDATA%\KriisLauncher\`.
+- Server order: `http://192.168.8.109:7393` (home or Tailscale) first, then `https://wow.wernercd.com`.
+
+## Server API it uses
+
+`GET /wow/manifest.json`, `GET /wow/file?g=&p=`, `GET /api/wow/public`, `POST /api/wow/register {user, pass, invite}`,
+`POST /api/wow/me/{login,info,password,logout}` (headers `X-Game-Servers: 1`, `X-Account-Session`), and
+`GET /wow/extras/dxvk-x32-d3d9.dll` (+ `.sha256`). Game files from outside need the header `X-Kriis-Invite`.
+
+## Build
+
+```
+dotnet build -c Release        # -> bin\Release\net48\KriisLauncher.exe
+```
+
+Any .NET SDK 6+ works. The project targets `net48` and the SDK fetches the reference assemblies. Test switches (no window):
+
+```
+KriisLauncher.exe --selftest <game folder> <report.txt>     # check-only sync + config checks
+KriisLauncher.exe --trysync  <scratch folder> <report.txt> <n>   # real download, stopped after n files
+KriisLauncher.exe --testopts <scratch folder> <report.txt>  # 4GB on/off, DXVK on/off, Config.wtf - scratch copies only
+```
+
+## Files
+
+`Core.cs` (settings, log, sync engine, game-folder helpers, API client), `MainForm.cs` (the window and the test switches),
+`app.manifest` (asInvoker, DPI aware), `kriis.ico`.
+
+Part of [kriis-wow-335a](https://github.com/kriis-wow-335a), which also mirrors the public 3.3.5a add-ons.
