@@ -22,14 +22,14 @@ namespace KriisLauncher
         // v1.1: two ways in. At home / on Tailscale: the LAN server (all features). Outside: the public site (game files with an
         // invite code, register, realm status; no sign-in - /api/wow/me is LAN-only by Chris's rule "no logins on the public site").
         // v1.5: hosts/ports/realmlist come from Facts (server /wow/facts.json), these are only the built-in fallbacks
-        public static string LanServer => "http://" + Facts.LanHost + ":7393";
+        public static string LanServer => "http://" + Facts.LanHost + ":" + Facts.LanWeb;
         public static string PublicServer => "https://" + Facts.PublicHost;
         // v1.2.1 (OKPC 2026-12-02, Chris: "move the ports to non-standard ports"): outside players log in on 43724 and the realm
         // sends them to world port 48085; at home the standard 3724 (login) / 8085 (world) stay.
         public static string RealmHost => IsLan ? Facts.LanHost : Facts.PublicHost;
         public static int LoginPort => IsLan ? Facts.LanLogin : Facts.PublicLogin;
         public static int WorldPort => IsLan ? Facts.LanWorld : Facts.PublicWorld;
-        public static int WebPort => IsLan ? 7393 : 443;
+        public static int WebPort => IsLan ? Facts.LanWeb : 443;
         public static string Server = LanServer;
         public static bool IsLan => Server == LanServer;
         public static string RealmLine => IsLan ? Facts.LanRealmlist : Facts.PublicRealmlist;
@@ -184,7 +184,7 @@ namespace KriisLauncher
     static class Facts
     {
         public static string LanHost = "192.168.8.109", PublicHost = "wow.wernercd.com";
-        public static int LanLogin = 3724, PublicLogin = 43724, LanWorld = 8085, PublicWorld = 48085;
+        public static int LanLogin = 3724, PublicLogin = 43724, LanWorld = 8085, PublicWorld = 48085, LanWeb = 7393;
         public static string LanRealmlist = "set realmlist 192.168.8.109", PublicRealmlist = "set realmlist wow.wernercd.com:43724";
         public static string DxvkSha = "", Source = "built-in";
         static string CacheFile => Path.Combine(App.Dir, "facts.json");
@@ -197,12 +197,14 @@ namespace KriisLauncher
             string lh = App.Str(d, "lan_host"), ph = App.Str(d, "public_host"), lr = App.Str(d, "lan_realmlist"), pr = App.Str(d, "public_realmlist");
             long ll = App.Num(d, "lan_login_port"), pl = App.Num(d, "public_login_port"), lw = App.Num(d, "lan_world_port"), pw = App.Num(d, "world_port");
             string ds = App.Str(d, "dxvk_sha256").ToLowerInvariant();
+            long lweb = d.ContainsKey("lan_web_port") ? App.Num(d, "lan_web_port") : LanWeb;   // optional field (v1.5.1)
+            if (lweb < 1 || lweb > 65535) return "bad web port";
             if (!HostRx.IsMatch(lh) || !HostRx.IsMatch(ph)) return "bad host";
             if (!RealmRx.IsMatch(lr) || !RealmRx.IsMatch(pr)) return "bad realmlist line";
             foreach (var port in new[] { ll, pl, lw, pw }) if (port < 1 || port > 65535) return "bad port";
             if (ds != "" && !System.Text.RegularExpressions.Regex.IsMatch(ds, "^[0-9a-f]{64}$")) return "bad dxvk sha256";
             LanHost = lh; PublicHost = ph; LanRealmlist = lr; PublicRealmlist = pr;
-            LanLogin = (int)ll; PublicLogin = (int)pl; LanWorld = (int)lw; PublicWorld = (int)pw; DxvkSha = ds; Source = source;
+            LanLogin = (int)ll; PublicLogin = (int)pl; LanWorld = (int)lw; PublicWorld = (int)pw; LanWeb = (int)lweb; DxvkSha = ds; Source = source;
             return null;
         }
 

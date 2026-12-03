@@ -87,7 +87,13 @@ namespace KriisLauncher
             Check("facts: bad realmlist rejected", Facts.Apply(F(pr: "set realmlist x\r\nset patchlist evil"), "test") != null && Facts.PublicRealmlist == "set realmlist play.example.org:43724");
             Check("facts: bad port rejected", Facts.Apply(F(pl: 70000), "test") != null && Facts.PublicLogin == 43724);
             Check("facts: missing fields rejected", Facts.Apply(new Dictionary<string, object>(), "test") != null);
+            var withWeb = F(); withWeb["lan_web_port"] = 8080L;
+            Check("facts: lan_web_port read", Facts.Apply(withWeb, "test") == null && Facts.LanWeb == 8080 && App.LanServer.EndsWith(":8080"));
+            var badWeb = F(); badWeb["lan_web_port"] = 0L;
+            Check("facts: bad lan_web_port rejected", Facts.Apply(badWeb, "test") != null && Facts.LanWeb == 8080);
+            Check("facts: file without lan_web_port keeps the last value", Facts.Apply(F(), "test") == null && Facts.LanWeb == 8080);
             (Facts.LanHost, Facts.PublicHost, Facts.LanRealmlist, Facts.PublicRealmlist, Facts.LanLogin, Facts.PublicLogin, Facts.LanWorld, Facts.PublicWorld, Facts.DxvkSha, Facts.Source) = keep;
+            Facts.LanWeb = 7393;
         }
 
         // ---------------- B: server ----------------
