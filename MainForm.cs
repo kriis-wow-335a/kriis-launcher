@@ -88,7 +88,7 @@ namespace KriisLauncher
                 var cfg = Game.ReadConfig(root);
                 o.Add("Config.wtf: " + cfg.Count + " settings; realmList=" + (cfg.TryGetValue("realmList", out var rl) ? rl : "-"));
                 o.Add("add-on folders: " + Game.AddonFolders(root).Count + "; accounts: " + string.Join(",", Game.Accounts(root)));
-                o.Add("tcp 3724/8085/7393: " + Game.TcpOpen(App.Realm, 3724) + "/" + Game.TcpOpen(App.Realm, 8085) + "/" + Game.TcpOpen(App.Realm, 7393));
+                o.Add($"tcp {App.RealmHost} login {App.LoginPort}/world {App.WorldPort}/web {App.WebPort}: " + Game.TcpOpen(App.RealmHost, App.LoginPort) + "/" + Game.TcpOpen(App.RealmHost, App.WorldPort) + "/" + Game.TcpOpen(App.RealmHost, App.WebPort));
                 o.Add("realm: " + App.Json().Serialize(new Api().Public()));
                 var r = Sync.Run(root, false, true, (p, m) => { if (m != null && !m.StartsWith("Checking")) o.Add("sync: " + m); }, CancellationToken.None);
                 o.Add($"result: ok={r.Ok} need={r.Need} bytes={r.NeedBytes} error={r.Error ?? "-"}");
@@ -361,11 +361,11 @@ namespace KriisLauncher
             lblCfg.Text = "Checking the connection...";
             var results = await Task.Run(() => new[]
             {
-                ("Login server 3724", Game.TcpOpen(App.Realm, 3724)),
-                ("World server 8085", Game.TcpOpen(App.Realm, 8085)),
-                (App.IsLan ? "Web server 7393" : "Web server 443", App.IsLan ? Game.TcpOpen(App.Realm, 7393) : Game.TcpOpen(App.Realm, 443)),
+                ("Login server " + App.LoginPort, Game.TcpOpen(App.RealmHost, App.LoginPort)),
+                ("World server " + App.WorldPort, Game.TcpOpen(App.RealmHost, App.WorldPort)),
+                ("Web server " + App.WebPort, Game.TcpOpen(App.RealmHost, App.WebPort)),
             });
-            foreach (var (n, ok) in results) AddCheck(n, ok, ok ? "reachable at " + App.Realm : "no answer - on the home network or Tailscale?");
+            foreach (var (n, ok) in results) AddCheck(n, ok, ok ? "reachable at " + App.RealmHost : "no answer - on the home network or Tailscale?");
             await RefreshRealm();
             AddCheck("Realm status", lblRealm.ForeColor == Color.ForestGreen, lblRealm.Text.Replace("Realm Kriis: ", ""));
             lblCfg.Text = results.All(r => r.Item2) ? "Connection OK." : "Some checks failed - see the list.";

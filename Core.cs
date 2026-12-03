@@ -22,12 +22,19 @@ namespace KriisLauncher
         // v1.1: two ways in. At home / on Tailscale: the LAN server (all features). Outside: the public site (game files with an
         // invite code, register, realm status; no sign-in - /api/wow/me is LAN-only by Chris's rule "no logins on the public site").
         public const string LanServer = "http://192.168.8.109:7393", PublicServer = "https://wow.wernercd.com";
-        public const string LanRealm = "192.168.8.109", PublicRealm = "wow.wernercd.com";
+        // v1.2.1 (OKPC 2026-12-02, Chris: "move the ports to non-standard ports"): outside players log in on 43724 and the realm
+        // sends them to world port 48085; at home the standard 3724 (login) / 8085 (world) stay.
+        public const string LanRealm = "192.168.8.109", PublicRealm = "wow.wernercd.com:43724";
+        public const string LanHost = "192.168.8.109", PublicHost = "wow.wernercd.com";
+        public static string RealmHost => IsLan ? LanHost : PublicHost;
+        public static int LoginPort => IsLan ? 3724 : 43724;
+        public static int WorldPort => IsLan ? 8085 : 48085;
+        public static int WebPort => IsLan ? 7393 : 443;
         public static string Server = LanServer;
         public static bool IsLan => Server == LanServer;
         public static string Realm => IsLan ? LanRealm : PublicRealm;
         public static string Invite = "";          // X-Kriis-Invite for game files from outside (settings.invite)
-        public const string Version = "1.2.0";
+        public const string Version = "1.2.1";
 
         // pick the LAN server if it answers within 3 s, else the public one (also if that fails - errors then say so)
         public static string ResolveServer()

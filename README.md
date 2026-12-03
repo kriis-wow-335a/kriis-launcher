@@ -29,7 +29,7 @@ spaces, not containing the account name, at least 4 different characters. The 3.
 - A 4 GB-patched `Wow.exe` counts as up to date. Its hash is compared with the large-address bit and PE checksum zeroed (`norm_sha256` in the manifest).
 - The hash cache is `.kriis-sync-cache.json` in the game folder, the same format as the PowerShell `Kriis-WoW-Sync.ps1`.
 - Passwords go only to the Kriis server and are never saved. Settings and logs: `%APPDATA%\KriisLauncher\`.
-- Server order: `http://192.168.8.109:7393` (home or Tailscale) first, then `https://wow.wernercd.com`.
+- Server order: `http://192.168.8.109:7393` (home or Tailscale) first, then `https://wow.wernercd.com`. Realm: home `192.168.8.109` (login 3724, world 8085); outside `wow.wernercd.com:43724` (login 43724, world 48085).
 
 ## Server API it uses
 

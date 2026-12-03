@@ -173,6 +173,7 @@ namespace KriisLauncher
                 Check("outside: game files without invite are refused", c == 403 || c == 401, "HTTP " + c);
                 (c, b) = Get("/wow/manifest.json", invite: true);
                 Check("outside: a fake invite is refused", c == 403 || c == 401, "HTTP " + c);
+                Check("outside: login server " + App.LoginPort + " reachable", Game.TcpOpen(App.RealmHost, App.LoginPort), App.RealmHost);
                 (c, b) = Post("/api/wow/me/info", null);
                 Check("outside: account API is not exposed", c == 404 || c == 403 || c == 401, "HTTP " + c);
             }
