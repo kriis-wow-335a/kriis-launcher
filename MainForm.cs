@@ -27,6 +27,9 @@ namespace KriisLauncher
             if (args.Length >= 4 && args[0] == "--trysync") return TrySync(args[1], args[2], int.Parse(args[3]));
             // --testopts <scratch folder> <report>: toggles the 4GB flag, DXVK on/off and writes Config.wtf - SCRATCH COPIES ONLY
             if (args.Length >= 3 && args[0] == "--testopts") return TestOpts(args[1], args[2]);
+            // --test <report> [server]: account-rule unit tests + server security checks (sends only INVALID requests - never
+            // creates an account). server = lan | public (default: whichever answers, LAN first)
+            if (args.Length >= 2 && args[0] == "--test") { Tests.WithSignup = args.Contains("--with-signup"); return Tests.Run(args[1], args.Length >= 3 && !args[2].StartsWith("--") ? args[2] : null); }
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             Application.ThreadException += (s, e) => { App.Log("UI error: " + e.Exception); MessageBox.Show(e.Exception.Message, "Kriis Launcher"); };
@@ -144,7 +147,8 @@ namespace KriisLauncher
 
             var tInstall = new TabPage("Install game"); var tCfg = new TabPage("Configure"); var tAdd = new TabPage("Add-ons");
             var tAcct = new TabPage("Account"); var tLinks = new TabPage("Links");
-            tabs.TabPages.AddRange(new[] { tInstall, tCfg, tAdd, tAcct, tLinks });
+            // v1.1.1 (Chris: "swap addons and account. Can't use addons until you have an account"): Account comes before Add-ons
+            tabs.TabPages.AddRange(new[] { tInstall, tCfg, tAcct, tAdd, tLinks });
             BuildInstall(tInstall); BuildConfigure(tCfg); BuildAddons(tAdd); BuildAccount(tAcct); BuildLinks(tLinks);
             tabs.SelectedIndexChanged += (s, e) =>
             {
@@ -413,12 +417,13 @@ namespace KriisLauncher
 
         void LoadAccounts()
         {
-            cbAcct.Items.Clear(); cbChar.Items.Clear(); lstAdd.Items.Clear();
+            cbAcct.Items.Clear(); cbChar.Items.Clear(); lstAdd.Items.Clear(); lstAdd.Enabled = true;
             var accts = Game.Accounts(GamePath);
             foreach (var a in accts) cbAcct.Items.Add(a);
             if (accts.Count == 0)
             {
-                lblAdd.Text = "No characters yet: log in to the game once and make a character, then come back here. (Add-on folders found: " + Game.AddonFolders(GamePath).Count + ")";
+                lblAdd.Text = "Add-ons are set per character. First get an account (Account tab), log in to the game once and make a character, then come back here. (Add-on folders found: " + Game.AddonFolders(GamePath).Count + ")";
+                lstAdd.Enabled = false;
                 foreach (var a in Game.AddonFolders(GamePath)) lstAdd.Items.Add(a, true);
                 return;
             }
@@ -474,7 +479,8 @@ namespace KriisLauncher
         // v1.0.2 (Chris: "sign in/register have in tabs. arrange so that you can't change password if you haven't registered and
         // the like"): signed out you only see the Sign in | Register tabs; signed in you only see your account (Characters |
         // Change password) and Sign out. Change password cannot be reached without a session.
-        Panel pnlOut, pnlIn; TabControl acctOutTabs; TextBox rInvite; Label lblIn, lblReg;
+        Panel pnlOut, pnlIn; TabControl acctOutTabs; TabPage tReset; TextBox rInvite, rEmail, xWho, xCode, xPass, xPass2;
+        Label lblIn, lblReg, lblRule, lblReset;
 
         static Label Hint(string text, int x, int y, int w = 600, int h = 40) => new Label { Text = text, Location = new Point(x, y), Size = new Size(w, h), ForeColor = Color.DimGray };
 
@@ -483,25 +489,50 @@ namespace KriisLauncher
             // ---- signed out: Sign in | Register ----
             pnlOut = new Panel { Dock = DockStyle.Fill };
             acctOutTabs = new TabControl { Location = new Point(8, 8), Size = new Size(672, 380), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom };
-            var tIn = new TabPage("Sign in"); var tReg = new TabPage("Register");
-            acctOutTabs.TabPages.AddRange(new[] { tIn, tReg });
+            // v1.2 (Chris: "reasonable minimum password requirements and email/account name separation. create ability to send a
+            // password reset"): Register asks for an email that is NOT the account name; a Reset password tab sends a code by email.
+            var tIn = new TabPage("Sign in"); var tReg = new TabPage("Register"); tReset = new TabPage("Reset password");
+            acctOutTabs.TabPages.AddRange(new[] { tIn, tReg, tReset });
 
             tIn.Controls.Add(Lbl("Account name", 20, 24, 110)); tUser = new TextBox { Location = new Point(140, 21), Size = new Size(240, 26) };
             tIn.Controls.Add(Lbl("Password", 20, 60, 110)); tPass = new TextBox { Location = new Point(140, 57), Size = new Size(240, 26), UseSystemPasswordChar = true };
             btnLogin = Btn("Sign in", 140, 96, 120, 34);
+            var lnkForgot = new LinkLabel { Text = "Forgot your password?", Location = new Point(270, 104), AutoSize = true, LinkColor = Ice };
             lblIn = new Label { Location = new Point(20, 144), Size = new Size(620, 24), Font = new Font(Font, FontStyle.Bold) };
-            var inHint = Hint("Use the same account name and password as in the game (the name, not an email address).\nNo account yet? Open the Register tab.", 20, 176, 620, 44);
-            tIn.Controls.AddRange(new Control[] { tUser, tPass, btnLogin, lblIn, inHint });
+            var inHint = Hint("Use your ACCOUNT NAME (the one you log in to the game with), not your email address.\nNo account yet? Open the Register tab.", 20, 176, 620, 44);
+            tIn.Controls.AddRange(new Control[] { tUser, tPass, btnLogin, lnkForgot, lblIn, inHint });
 
-            tReg.Controls.Add(Lbl("Account name", 20, 24, 110)); rUser = new TextBox { Location = new Point(150, 21), Size = new Size(240, 26) };
-            tReg.Controls.Add(Lbl("Password", 20, 60, 110)); rPass = new TextBox { Location = new Point(150, 57), Size = new Size(240, 26), UseSystemPasswordChar = true };
-            tReg.Controls.Add(Lbl("Password again", 20, 96, 120)); rPass2 = new TextBox { Location = new Point(150, 93), Size = new Size(240, 26), UseSystemPasswordChar = true };
-            tReg.Controls.Add(Lbl("Invite code", 20, 132, 120)); rInvite = new TextBox { Location = new Point(150, 129), Size = new Size(240, 26) };
-            var btnReg = Btn("Register", 150, 168, 120, 34);
-            lblReg = new Label { Location = new Point(20, 214), Size = new Size(620, 24), Font = new Font(Font, FontStyle.Bold) };
-            var regHint = Hint("Account name: 3-16 letters or numbers. Password: 6+ characters. The invite code comes from Chris (leave it empty if he didn't give you one).\nAfter registering you can sign in here and log in to the game.", 20, 244, 620, 60);
-            tReg.Controls.AddRange(new Control[] { rUser, rPass, rPass2, rInvite, btnReg, lblReg, regHint });
+            tReg.Controls.Add(Lbl("Account name", 20, 20, 120)); rUser = new TextBox { Location = new Point(150, 17), Size = new Size(240, 26) };
+            tReg.Controls.Add(Lbl("Email", 20, 52, 120)); rEmail = new TextBox { Location = new Point(150, 49), Size = new Size(240, 26) };
+            tReg.Controls.Add(Lbl("Password", 20, 84, 120)); rPass = new TextBox { Location = new Point(150, 81), Size = new Size(240, 26), UseSystemPasswordChar = true };
+            tReg.Controls.Add(Lbl("Password again", 20, 116, 120)); rPass2 = new TextBox { Location = new Point(150, 113), Size = new Size(240, 26), UseSystemPasswordChar = true };
+            tReg.Controls.Add(Lbl("Invite code", 20, 148, 120)); rInvite = new TextBox { Location = new Point(150, 145), Size = new Size(240, 26) };
+            var btnReg = Btn("Register", 150, 180, 120, 34);
+            lblRule = new Label { Location = new Point(404, 84), Size = new Size(250, 56), ForeColor = Color.DimGray };
+            lblReg = new Label { Location = new Point(20, 222), Size = new Size(630, 24), Font = new Font(Font, FontStyle.Bold) };
+            var regHint = Hint(Policy.Summary + "\nYour email is only for password resets - it is never your log-in name and is never shown to other players. " +
+                "The invite code comes from Chris (only needed outside the home network).", 20, 250, 630, 76);
+            tReg.Controls.AddRange(new Control[] { rUser, rEmail, rPass, rPass2, rInvite, btnReg, lblRule, lblReg, regHint });
+            EventHandler live = (s, e) => lblRule.Text = Policy.Live(rUser.Text, rPass.Text, rPass2.Text);
+            rUser.TextChanged += live; rPass.TextChanged += live; rPass2.TextChanged += live;
+
+            // Reset password: step 1 = send a code to the account's email; step 2 = code + new password
+            tReset.Controls.Add(Hint("Step 1 - we email a reset code to the address saved on your account.", 20, 14, 620, 22));
+            tReset.Controls.Add(Lbl("Account or email", 20, 44, 125)); xWho = new TextBox { Location = new Point(150, 41), Size = new Size(240, 26) };
+            var btnSend = Btn("Send reset code", 400, 39, 140, 30);
+            tReset.Controls.Add(Hint("Step 2 - type the code from the email and your new password.", 20, 88, 620, 22));
+            tReset.Controls.Add(Lbl("Code", 20, 118, 125)); xCode = new TextBox { Location = new Point(150, 115), Size = new Size(140, 26) };
+            tReset.Controls.Add(Lbl("New password", 20, 150, 125)); xPass = new TextBox { Location = new Point(150, 147), Size = new Size(240, 26), UseSystemPasswordChar = true };
+            tReset.Controls.Add(Lbl("New password again", 20, 182, 128)); xPass2 = new TextBox { Location = new Point(150, 179), Size = new Size(240, 26), UseSystemPasswordChar = true };
+            var btnReset = Btn("Set new password", 150, 214, 150, 34);
+            lblReset = new Label { Location = new Point(20, 258), Size = new Size(630, 40), Font = new Font(Font, FontStyle.Bold) };
+            tReset.Controls.AddRange(new Control[] { xWho, btnSend, xCode, xPass, xPass2, btnReset, lblReset,
+                Hint("No email on your account, or no code arriving? Ask Chris - a GM can reset it for you.", 20, 300, 620, 22) });
             pnlOut.Controls.Add(acctOutTabs);
+            lnkForgot.LinkClicked += (s, e) => { xWho.Text = tUser.Text.Trim(); acctOutTabs.SelectedTab = tReset; };
+            btnSend.Click += async (s, e) => await SendResetCode();
+            btnReset.Click += async (s, e) => await ConfirmReset();
+            AcceptButtonFor(xPass2, btnReset);
 
             // ---- signed in: account header, Characters | Change password, Sign out ----
             pnlIn = new Panel { Dock = DockStyle.Fill, Visible = false };
@@ -519,7 +550,7 @@ namespace KriisLauncher
             tPw.Controls.Add(Lbl("New password", 20, 60, 130)); tNew = new TextBox { Location = new Point(160, 57), Size = new Size(240, 26), UseSystemPasswordChar = true };
             tPw.Controls.Add(Lbl("New password again", 20, 96, 135)); tNew2 = new TextBox { Location = new Point(160, 93), Size = new Size(240, 26), UseSystemPasswordChar = true };
             var btnPw = Btn("Change password", 160, 132, 150, 34);
-            tPw.Controls.AddRange(new Control[] { tOld, tNew, tNew2, btnPw, Hint("The new password works in the game straight away. 6+ characters.", 20, 180, 600, 24) });
+            tPw.Controls.AddRange(new Control[] { tOld, tNew, tNew2, btnPw, Hint("8-16 characters, a letter and a number, no spaces, not your account name. Works in the game straight away.", 20, 180, 620, 24) });
             pnlIn.Controls.AddRange(new Control[] { lblAcct, btnRefresh, btnLogout, inTabs });
 
             var btnDash = Btn("Open the web dashboard", 10, 398, 190, 30); btnDash.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
@@ -601,19 +632,21 @@ namespace KriisLauncher
             lvChars.Items.Clear();
             foreach (var c in App.Arr(d, "characters"))
                 lvChars.Items.Add(new ListViewItem(new[] { App.Str(c, "name"), App.Str(c, "level"), App.Str(c, "race") + " " + App.Str(c, "cls"), App.Str(c, "played_h") + " h", c.TryGetValue("online", out var o) && o is bool b && b ? "online" : "offline" }));
-            lblAcct.Text = $"Signed in as {api.User}  -  {gmName}  -  {lvChars.Items.Count} character(s)" + (lvChars.Items.Count == 0 ? " (make one in the game)" : "");
+            var email = App.Str(d, "email");
+            lblAcct.Text = $"Signed in as {api.User}  -  {gmName}  -  {lvChars.Items.Count} character(s)" + (lvChars.Items.Count == 0 ? " (make one in the game)" : "") +
+                           (email != "" ? "  -  reset email " + email : "  -  no reset email on file");
         }
 
         async Task Register()
         {
-            string u = rUser.Text.Trim(), pw = rPass.Text, inv = rInvite.Text.Trim();
-            if (!System.Text.RegularExpressions.Regex.IsMatch(u, "^[A-Za-z0-9]{3,16}$")) { lblReg.Text = "Account name: 3-16 letters or numbers, no spaces."; return; }
-            if (pw.Length < 6) { lblReg.Text = "The password needs at least 6 characters."; return; }
-            if (pw != rPass2.Text) { lblReg.Text = "The two passwords don't match."; return; }
+            // v1.2: the same rules are enforced by the server (these checks only save a round trip)
+            string u = rUser.Text.Trim(), em = rEmail.Text.Trim(), pw = rPass.Text, inv = rInvite.Text.Trim();
+            var bad = Policy.Name(u) ?? Policy.Email(em, u) ?? Policy.Password(u, pw) ?? (pw != rPass2.Text ? "The two passwords don't match." : null);
+            if (bad != null) { lblReg.Text = bad; return; }
             lblReg.Text = "Registering...";
             try
             {
-                var body = new Dictionary<string, object> { ["user"] = u, ["pass"] = pw };
+                var body = new Dictionary<string, object> { ["user"] = u, ["email"] = em, ["pass"] = pw };
                 if (inv != "") body["invite"] = inv;
                 var j = await Task.Run(() => api.Call("/api/wow/register", body));
                 rPass.Clear(); rPass2.Clear(); lblReg.Text = "";
@@ -625,15 +658,53 @@ namespace KriisLauncher
                 App.Log("registered " + u);
             }
             // 404, or 401 from the admin catch-all (no public register route yet on the server) = sign-up not switched on
-            catch (ApiError ex) when (ex.Code == 404 || (ex.Code == 401 && ex.Message.Contains("GM"))) { lblReg.Text = "Sign-up from the launcher isn't switched on yet - ask Chris to make your account."; }
+            catch (ApiError ex) when (ex.NotLive) { lblReg.Text = "Sign-up from the launcher isn't switched on yet - ask Chris to make your account."; }
             catch (Exception ex) { lblReg.Text = "Couldn't register: " + ex.Message; }
+        }
+
+        // ---- password reset (v1.2). The server answers step 1 the same way whether or not the account exists. ----
+        async Task SendResetCode()
+        {
+            var who = xWho.Text.Trim();
+            if (who.Length < 3) { lblReset.Text = "Type your account name or the email on your account."; return; }
+            lblReset.Text = "Sending...";
+            try
+            {
+                var j = await Task.Run(() => api.Call("/api/wow/reset/request", new Dictionary<string, object> { ["who"] = who }));
+                lblReset.Text = App.Str(j, "msg") != "" ? App.Str(j, "msg") : "If that account has an email, a code is on its way (valid 30 minutes). Check spam too.";
+                xCode.Focus();
+            }
+            catch (ApiError ex) when (ex.NotLive) { lblReset.Text = "Password reset isn't switched on yet - ask Chris."; }
+            catch (Exception ex) { lblReset.Text = "Couldn't send: " + ex.Message; }
+        }
+
+        async Task ConfirmReset()
+        {
+            string who = xWho.Text.Trim(), code = xCode.Text.Trim(), pw = xPass.Text;
+            if (who.Length < 3 || code == "") { lblReset.Text = "Fill in step 1 and the code from the email."; return; }
+            // the account name may be unknown here (they may have typed the email) - the server re-checks "not containing the name"
+            var bad = Policy.Password(who.Contains("@") ? null : who, pw) ?? (pw != xPass2.Text ? "The two passwords don't match." : null);
+            if (bad != null) { lblReset.Text = bad; return; }
+            lblReset.Text = "Setting the new password...";
+            try
+            {
+                var j = await Task.Run(() => api.Call("/api/wow/reset/confirm", new Dictionary<string, object> { ["who"] = who, ["code"] = code, ["pass"] = pw }));
+                xPass.Clear(); xPass2.Clear(); xCode.Clear();
+                tUser.Text = App.Str(j, "user") != "" ? App.Str(j, "user") : (who.Contains("@") ? "" : who);
+                acctOutTabs.SelectedIndex = 0;
+                lblIn.Text = "Password changed - sign in with the new one (it works in the game too).";
+                tPass.Focus();
+            }
+            catch (ApiError ex) when (ex.NotLive) { lblReset.Text = "Password reset isn't switched on yet - ask Chris."; }
+            catch (Exception ex) { lblReset.Text = "Couldn't reset: " + ex.Message; }
         }
 
         async Task ChangePassword()
         {
             if (api.Session == "") { ShowSignedOut("Sign in first."); return; }   // unreachable from the UI; belt and braces
             if (tOld.Text == "") { MessageBox.Show(this, "Type your current password.", "Change password"); return; }
-            if (tNew.Text.Length < 6 || tNew.Text != tNew2.Text) { MessageBox.Show(this, "The new password needs 6+ characters and both copies must match.", "Change password"); return; }
+            var bad = Policy.Password(api.User, tNew.Text) ?? (tNew.Text != tNew2.Text ? "The two new passwords don't match." : null);
+            if (bad != null) { MessageBox.Show(this, bad, "Change password"); return; }
             string o = tOld.Text, n = tNew.Text;
             try
             {

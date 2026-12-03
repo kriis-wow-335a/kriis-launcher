@@ -13,9 +13,15 @@ A small Windows launcher for **World of Warcraft 3.3.5a (Wrath of the Lich King)
 |---|---|
 | **Install game** | Realm status, game folder, HD pack on/off, **Install / Update** (downloads only missing or changed files, each checked by SHA-256), **Check files**, Stop, **PLAY**. An **invite code** field is used only outside the home network. |
 | **Configure** | Checks Wow.exe (3.3.5.12340), `realmlist.wtf`, the 4 GB patch, Vulkan and `Config.wtf`. Buttons: **Fix realm list**, **Check connection** (login 3724, world 8085, web), **Game icon on desktop**, **Launcher icon on desktop**. Options: **4 GB memory patch** and **Vulkan (DXVK 3.2)** on/off. Eight `Config.wtf` tweaks (windowed fullscreen, fps caps, view distance, 16x anisotropic, skip intro, add-on version check, EULA screens, locale/realm). |
-| **Add-ons** | Turn add-ons on or off **per character** (`WTF\Account\<acct>\<realm>\<char>\AddOns.txt`), or for all of an account's characters. |
-| **Account** | Signed out: **Sign in** and **Register** tabs. Signed in: **Characters** and **Change password**, Refresh, Sign out. Sign-in works at home or over Tailscale only. Register works anywhere (an invite code is needed from outside). |
+| **Account** | Signed out: **Sign in** (with *Forgot your password?*), **Register** (account name + a separate email used only for password resets) and **Reset password** (email code -> new password). Signed in: **Characters** and **Change password**, Refresh, Sign out. Sign-in works at home or over Tailscale only; Register and Reset work anywhere (an invite code is needed from outside). |
+| **Add-ons** | Comes after Account (you need an account and a character first). Turn add-ons on or off **per character** (`WTF\Account\<acct>\<realm>\<char>\AddOns.txt`), or for all of an account's characters. |
 | **Links** | Kriis WoW home, wiki, game servers, the launcher's log folder. |
+
+## Account rules
+
+Account name: 3-16 letters or numbers (never an email). Password: 8-16 characters, at least one letter and one number, no
+spaces, not containing the account name, at least 4 different characters. The 3.3.5a client uppercases passwords and stops at
+16 characters, so case rules would mean nothing. **The server enforces these rules**; the launcher only checks them early.
 
 ## Rules it follows
 
@@ -27,7 +33,7 @@ A small Windows launcher for **World of Warcraft 3.3.5a (Wrath of the Lich King)
 
 ## Server API it uses
 
-`GET /wow/manifest.json`, `GET /wow/file?g=&p=`, `GET /api/wow/public`, `POST /api/wow/register {user, pass, invite}`,
+`GET /wow/manifest.json`, `GET /wow/file?g=&p=`, `GET /api/wow/public`, `POST /api/wow/register {user, email, pass, invite}`, `POST /api/wow/reset/request {who}`, `POST /api/wow/reset/confirm {who, code, pass}`,
 `POST /api/wow/me/{login,info,password,logout}` (headers `X-Game-Servers: 1`, `X-Account-Session`), and
 `GET /wow/extras/dxvk-x32-d3d9.dll` (+ `.sha256`). Game files from outside need the header `X-Kriis-Invite`.
 
@@ -43,11 +49,12 @@ Any .NET SDK 6+ works. The project targets `net48` and the SDK fetches the refer
 KriisLauncher.exe --selftest <game folder> <report.txt>     # check-only sync + config checks
 KriisLauncher.exe --trysync  <scratch folder> <report.txt> <n>   # real download, stopped after n files
 KriisLauncher.exe --testopts <scratch folder> <report.txt>  # 4GB on/off, DXVK on/off, Config.wtf - scratch copies only
+KriisLauncher.exe --test <report.txt> [lan|public] [--with-signup]  # rule unit tests + server security checks (invalid requests only)
 ```
 
 ## Files
 
-`Core.cs` (settings, log, sync engine, game-folder helpers, API client), `MainForm.cs` (the window and the test switches),
+`Core.cs` (settings, log, sync engine, game-folder helpers, API client, account rules), `MainForm.cs` (the window and the test switches), `Tests.cs` (`--test`),
 `app.manifest` (asInvoker, DPI aware), `kriis.ico`.
 
 Part of [kriis-wow-335a](https://github.com/kriis-wow-335a), which also mirrors the public 3.3.5a add-ons.

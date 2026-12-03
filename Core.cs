@@ -1,4 +1,4 @@
-// Core.cs - Kriis Launcher engine: settings, log, JSON, file sync, game-folder helpers, server API.
+﻿// Core.cs - Kriis Launcher engine: settings, log, JSON, file sync, game-folder helpers, server API.
 // Sync rules match OKPC's Kriis-WoW-Sync.ps1 v1.2: manifest of path/size/sha256, cache file .kriis-sync-cache.json (same
 // format), norm_sha256 for a 4GB-patched Wow.exe, replaced files go to an archive\ folder beside them, nothing is deleted.
 using System;
@@ -27,7 +27,7 @@ namespace KriisLauncher
         public static bool IsLan => Server == LanServer;
         public static string Realm => IsLan ? LanRealm : PublicRealm;
         public static string Invite = "";          // X-Kriis-Invite for game files from outside (settings.invite)
-        public const string Version = "1.1.0";
+        public const string Version = "1.2.0";
 
         // pick the LAN server if it answers within 3 s, else the public one (also if that fails - errors then say so)
         public static string ResolveServer()
@@ -559,5 +559,53 @@ namespace KriisLauncher
         }
     }
 
-    class ApiError : Exception { public int Code; public ApiError(string m, int c) : base(m) { Code = c; } }
+    class ApiError : Exception
+    {
+        public int Code; public ApiError(string m, int c) : base(m) { Code = c; }
+        // 404, or 401 from the server's GM-only catch-all = that endpoint doesn't exist yet
+        public bool NotLive => Code == 404 || (Code == 401 && Message.Contains("GM"));
+    }
+
+    // v1.2 account rules (Chris 2026-12-02: "reasonable minimum password requirements and email/account name separation").
+    // The 3.3.5a client uppercases the password before logging in and accepts at most 16 characters, so case rules would be
+    // meaningless and anything longer than 16 could never be typed in the game.
+    static class Policy
+    {
+        public const string Summary = "Account name: 3-16 letters or numbers. Password: 8-16 characters with at least one letter and one number, " +
+                                      "no spaces, and not containing your account name (the game ignores upper/lower case and stops at 16 characters).";
+
+        public static string Name(string u) =>
+            System.Text.RegularExpressions.Regex.IsMatch(u ?? "", "^[A-Za-z0-9]{3,16}$") ? null : "Account name: 3-16 letters or numbers, no spaces.";
+
+        public static string Password(string user, string pw)
+        {
+            pw ??= "";
+            if (pw.Length < 8) return "The password needs at least 8 characters.";
+            if (pw.Length > 16) return "The password can't be longer than 16 characters (the game cuts it off).";
+            if (pw.Any(char.IsWhiteSpace)) return "No spaces in the password.";
+            if (!pw.Any(char.IsLetter) || !pw.Any(char.IsDigit)) return "Use at least one letter and one number.";
+            if (!string.IsNullOrEmpty(user) && user.Length >= 3 && pw.IndexOf(user, StringComparison.OrdinalIgnoreCase) >= 0) return "The password can't contain your account name.";
+            if (pw.Distinct().Count() < 4) return "Too simple - use at least 4 different characters.";
+            return null;
+        }
+
+        public static string Email(string email, string user)
+        {
+            email = (email ?? "").Trim();
+            if (!System.Text.RegularExpressions.Regex.IsMatch(email, @"^[^@\s]+@[^@\s]+\.[^@\s]{2,}$")) return "Type a real email address (used only for password resets).";
+            // separation: the log-in name can't contain '@' (Name rule), and the email is never accepted where the name goes
+            if (email.Equals(user ?? "", StringComparison.OrdinalIgnoreCase)) return "The email must be different from the account name.";
+            return null;
+        }
+
+        public static string Live(string user, string pw, string pw2)
+        {
+            string M(bool ok) => ok ? "[OK] " : "[  ] ";
+            pw ??= ""; pw2 ??= "";
+            return M(pw.Length >= 8 && pw.Length <= 16) + "8-16 characters\n" +
+                   M(pw.Any(char.IsLetter) && pw.Any(char.IsDigit)) + "a letter and a number\n" +
+                   M(pw.Length > 0 && (user ?? "").Length >= 3 && pw.IndexOf(user, StringComparison.OrdinalIgnoreCase) < 0 && !pw.Any(char.IsWhiteSpace)) + "no spaces, not your account name\n" +
+                   M(pw.Length > 0 && pw == pw2) + "both copies match";
+        }
+    }
 }
