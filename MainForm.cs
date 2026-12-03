@@ -34,7 +34,7 @@ namespace KriisLauncher
             Application.SetCompatibleTextRenderingDefault(false);
             Application.ThreadException += (s, e) => { App.Log("UI error: " + e.Exception); MessageBox.Show(e.Exception.Message, "Kriis Launcher"); };
             App.Log("=== Kriis Launcher " + App.Version + " started ===");
-            Application.Run(new MainForm());
+            Application.Run(new MainForm(args));
             return 0;
         }
 
@@ -108,7 +108,7 @@ namespace KriisLauncher
         CancellationTokenSource cts;
 
         // install tab
-        Label lblRealm, lblStatus; TextBox txtPath, txtInvite; CheckBox chkHD; Button btnSync, btnCheck, btnStop, btnPlay; ProgressBar bar;
+        Label lblRealm, lblStatus; TextBox txtPath, txtInvite; CheckBox chkHD, chkAuto; bool busy; Button btnSync, btnCheck, btnStop, btnPlay; ProgressBar bar;
         // configure tab
         ListView lvChecks; CheckBox chkLaa, chkVulkan; CheckedListBox tweaks; Label lblCfg;
         // add-ons tab
@@ -128,13 +128,11 @@ namespace KriisLauncher
             ("English (US) client and realm list", new[] { "locale", "enUS", "realmList", "{realm}" }),
         };
 
-        public MainForm()
+        public MainForm(string[] args = null)
         {
             Text = "Kriis Launcher - WoW 3.3.5a";
-            AutoScaleMode = AutoScaleMode.Dpi;
-            AutoScaleDimensions = new SizeF(96F, 96F);
+            AutoScaleMode = AutoScaleMode.None;      // v1.3: scaled explicitly below (Dpi auto-scaling left controls at 96-dpi size)
             ClientSize = new Size(720, 560);
-            MinimumSize = new Size(736, 599);
             StartPosition = FormStartPosition.CenterScreen;
             Font = new Font("Segoe UI", 9.5F);
             BackColor = Paper;
@@ -149,18 +147,43 @@ namespace KriisLauncher
             var tAcct = new TabPage("Account"); var tLinks = new TabPage("Links");
             // v1.1.1 (Chris: "swap addons and account. Can't use addons until you have an account"): Account comes before Add-ons
             tabs.TabPages.AddRange(new[] { tInstall, tCfg, tAcct, tAdd, tLinks });
+            // v1.3 (Chris: "fix the drag and expand launcher look"): anchors are measured from the parent's size when a control is
+            // added - pages were still 200x100 then, so stretching misplaced everything. Give every page its real size first.
+            SuspendLayout();
+            foreach (TabPage tp in tabs.TabPages) tp.Size = new Size(688, 445);
             BuildInstall(tInstall); BuildConfigure(tCfg); BuildAddons(tAdd); BuildAccount(tAcct); BuildLinks(tLinks);
+            ResumeLayout(true);
+            // v1.3: text grows with Windows display scaling; make the controls grow with it (fixes cut-off button labels)
+            float f;
+            using (var g = CreateGraphics()) f = g.DpiX / 96f;
+            if (Math.Abs(f - 1f) > 0.01f)
+            {
+                Scale(new SizeF(f, f));
+                foreach (var lv in new[] { lvChecks, lvChars }) foreach (ColumnHeader c in lv.Columns) c.Width = (int)(c.Width * f);
+                lstAdd.ColumnWidth = (int)(lstAdd.ColumnWidth * f);
+            }
+            MinimumSize = Size;
+            int startTab = args == null ? -1 : Array.IndexOf(args, "--tab");
+            if (startTab >= 0 && startTab + 1 < args.Length && int.TryParse(args[startTab + 1], out var ti) && ti >= 0 && ti < tabs.TabCount)
+                Shown += (s, e) => tabs.SelectedIndex = ti;
             tabs.SelectedIndexChanged += (s, e) =>
             {
                 if (tabs.SelectedTab == tCfg) RunChecks();
                 if (tabs.SelectedTab == tAdd) LoadAccounts();
             };
-            Shown += async (s, e) => { lblRealm.Text = "Finding the Kriis server..."; await Task.Run(() => App.ResolveServer()); await RefreshRealm(); UpdateMode(); };
+            Shown += async (s, e) =>
+            {
+                lblRealm.Text = "Finding the Kriis server...";
+                await Task.Run(() => App.ResolveServer());
+                await RefreshRealm(); UpdateMode();
+                if (await SelfUpdate()) return;          // v1.3: the launcher updates itself first...
+                await AutoUpdateGame();                  // ...then the game files
+            };
             FormClosing += (s, e) => { cts?.Cancel(); SaveSettings(); };
         }
 
         string GamePath => txtPath.Text.Trim();
-        void SaveSettings() { settings.path = GamePath; settings.hd = chkHD.Checked; settings.invite = txtInvite.Text.Trim(); App.Invite = settings.invite; settings.Save(); }
+        void SaveSettings() { settings.path = GamePath; settings.hd = chkHD.Checked; settings.invite = txtInvite.Text.Trim(); App.Invite = settings.invite; settings.auto = chkAuto.Checked; settings.Save(); }
         static string TV(string v) => v == "{realm}" ? App.Realm : v;
 
         static Button Btn(string text, int x, int y, int w = 130, int h = 34) => new Button { Text = text, Location = new Point(x, y), Size = new Size(w, h) };
@@ -188,7 +211,9 @@ namespace KriisLauncher
             bar = new ProgressBar { Location = new Point(14, 200), Size = new Size(648, 20), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
             lblStatus = Lbl("Press Check files to see what is needed, or Install / Update to get the game (about 20 GB the first time).", 14, 228, 648, 44);
             lblStatus.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-            var help = Lbl("Already have a 3.3.5a folder? Browse to it - only missing or changed files are downloaded. Nothing is ever deleted: a replaced file is kept in an 'archive' folder, and your WTF settings are left alone. Next: the Configure tab (realm, Vulkan, tweaks, desktop link) and the Account tab (register, sign in).", 14, 290, 648, 80);
+            chkAuto = new CheckBox { Text = "Keep the launcher and the game up to date automatically", Location = new Point(14, 276), AutoSize = true, Checked = settings.auto };
+            p.Controls.Add(chkAuto);
+            var help = Lbl("Already have a 3.3.5a folder? Browse to it - only missing or changed files are downloaded. Nothing is ever deleted: a replaced file is kept in an 'archive' folder, and your WTF settings are left alone. Next: the Configure tab (realm, Vulkan, tweaks, desktop link) and the Account tab (register, sign in).", 14, 306, 648, 80);
             help.ForeColor = Color.DimGray; help.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             p.Controls.AddRange(new Control[] { lblRealm, lblPath, txtPath, btnBrowse, chkHD, btnSync, btnCheck, btnStop, btnPlay, bar, lblStatus, help });
 
@@ -197,15 +222,17 @@ namespace KriisLauncher
                 using var d = new FolderBrowserDialog { Description = "Folder for the game (an existing 3.3.5a folder, or an empty one)", SelectedPath = GamePath };
                 if (d.ShowDialog(this) == DialogResult.OK) { txtPath.Text = d.SelectedPath; SaveSettings(); }
             };
-            btnSync.Click += (s, e) => StartSync(false);
-            btnCheck.Click += (s, e) => StartSync(true);
+            btnSync.Click += async (s, e) => await RunSync(false);
+            btnCheck.Click += async (s, e) => await RunSync(true);
             btnStop.Click += (s, e) => { cts?.Cancel(); lblStatus.Text = "Stopping after the current file..."; };
-            btnPlay.Click += (s, e) => Play();
+            btnPlay.Click += async (s, e) => await Play();
         }
 
-        async void StartSync(bool checkOnly)
+        async Task<SyncResult> RunSync(bool checkOnly)
         {
-            if (GamePath == "") { lblStatus.Text = "Pick a game folder first."; return; }
+            if (GamePath == "") { lblStatus.Text = "Pick a game folder first."; return null; }
+            if (busy) return null;
+            if (!checkOnly && GameRunning()) { lblStatus.Text = "Close the game first - files can't be updated while it is running."; return null; }
             SaveSettings();
             cts = new CancellationTokenSource();
             SetBusy(true);
@@ -217,14 +244,47 @@ namespace KriisLauncher
             })), token));
             SetBusy(false);
             if (r.Error == null && !checkOnly && !r.Cancelled) { try { Game.SetRealm(root); } catch { } }
+            return r;
         }
 
-        void SetBusy(bool busy) { btnSync.Enabled = btnCheck.Enabled = btnPlay.Enabled = !busy; btnStop.Enabled = busy; txtPath.Enabled = !busy; }
+        static bool GameRunning() => Process.GetProcessesByName("Wow").Length > 0;
 
-        void Play()
+        // v1.3: like normal launchers - update on start when the game is installed (never a 20 GB first install unasked)
+        async Task AutoUpdateGame()
+        {
+            if (!chkAuto.Checked || !File.Exists(Path.Combine(GamePath, "Wow.exe")) || GameRunning()) return;
+            lblStatus.Text = "Checking the game files...";
+            await RunSync(false);
+        }
+
+        async Task<bool> SelfUpdate()
+        {
+            if (!chkAuto.Checked) return false;
+            lblStatus.Text = "Checking for a launcher update...";
+            var u = await Task.Run(() => Updater.Latest());
+            if (!Updater.IsNewer(u)) { lblStatus.Text = "Launcher is up to date (" + App.Version + ")."; return false; }
+            lblStatus.Text = $"Updating the launcher to {u.Ver} (from {u.From})...";
+            SetBusy(true);
+            var err = await Task.Run(() => Updater.Apply(u));
+            if (err == null) { Close(); return true; }
+            SetBusy(false);
+            lblStatus.Text = "Launcher update skipped: " + err;
+            return false;
+        }
+
+        void SetBusy(bool b) { busy = b; btnSync.Enabled = btnCheck.Enabled = btnPlay.Enabled = !b; btnStop.Enabled = b; txtPath.Enabled = !b; }
+
+        async Task Play()
         {
             var exe = Path.Combine(GamePath, "Wow.exe");
             if (!File.Exists(exe)) { MessageBox.Show(this, "Wow.exe is not in that folder yet - press Install / Update first.", "Kriis Launcher"); return; }
+            // v1.3: update what is needed before playing (fast when nothing changed - the hash cache skips unchanged files)
+            if (chkAuto.Checked && !GameRunning())
+            {
+                var r = await RunSync(false);
+                if (r != null && r.Cancelled) return;
+                if (r != null && r.Error != null && r.Error.Contains("invite")) return;   // outside without a valid invite
+            }
             try { Game.SetRealm(GamePath); } catch (Exception ex) { App.Log("realm set failed: " + ex.Message); }
             SaveSettings();
             Process.Start(new ProcessStartInfo(exe) { WorkingDirectory = GamePath, UseShellExecute = true });
@@ -249,7 +309,7 @@ namespace KriisLauncher
         // ================= Configure =================
         void BuildConfigure(TabPage p)
         {
-            lvChecks = new ListView { Location = new Point(10, 10), Size = new Size(668, 190), View = View.Details, FullRowSelect = true, HeaderStyle = ColumnHeaderStyle.Nonclickable, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
+            lvChecks = new ListView { Location = new Point(10, 10), Size = new Size(668, 190), View = View.Details, FullRowSelect = true, HeaderStyle = ColumnHeaderStyle.Nonclickable, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom };
             lvChecks.Columns.Add("Check", 170); lvChecks.Columns.Add("Status", 70); lvChecks.Columns.Add("Details", 420);
             var btnRun = Btn("Check again", 10, 206, 100, 30);
             var btnRealm = Btn("Fix realm list", 116, 206, 110, 30);
@@ -263,20 +323,27 @@ namespace KriisLauncher
             tip.SetToolTip(btnRealm, "Points the game at the Kriis realm (192.168.8.109) in realmlist.wtf.");
             tip.SetToolTip(btnConn, "Tests the login, world and web servers from this PC.");
 
-            var gOpt = new GroupBox { Text = "Options", Location = new Point(10, 242), Size = new Size(250, 196) };
-            chkLaa = new CheckBox { Text = "4 GB memory patch for Wow.exe\n(needed with the HD pack)", Location = new Point(12, 22), Size = new Size(230, 40) };
-            chkVulkan = new CheckBox { Text = "Vulkan renderer (DXVK)\nsmoother on modern GPUs", Location = new Point(12, 66), Size = new Size(230, 40) };
+            var gOpt = new GroupBox { Text = "Options", Location = new Point(10, 242), Size = new Size(250, 196), Anchor = AnchorStyles.Bottom | AnchorStyles.Left };
+            var row = new FlowLayoutPanel { Location = new Point(10, 204), Size = new Size(668, 36), WrapContents = false, AutoScroll = false,
+                                            Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right };
+            foreach (var bb in new[] { btnRun, btnRealm, btnConn, btnLnk, btnLnkL })
+            {
+                bb.AutoSize = true; bb.AutoSizeMode = AutoSizeMode.GrowAndShrink; bb.Padding = new Padding(6, 2, 6, 2); bb.Margin = new Padding(0, 0, 6, 0);
+                row.Controls.Add(bb);
+            }
+            chkLaa = new CheckBox { Text = "4 GB memory patch (for the HD pack)", Location = new Point(12, 26), AutoSize = true };
+            chkVulkan = new CheckBox { Text = "Vulkan renderer (DXVK)", Location = new Point(12, 60), AutoSize = true };
             var btnOpt = Btn("Apply options", 12, 112, 120, 30);
             var optHelp = new Label { Text = "Old files are kept in archive\\.", Location = new Point(12, 150), Size = new Size(230, 36), ForeColor = Color.DimGray };
             gOpt.Controls.AddRange(new Control[] { chkLaa, chkVulkan, btnOpt, optHelp });
 
-            var gTw = new GroupBox { Text = "Game settings (WTF\\Config.wtf)", Location = new Point(268, 242), Size = new Size(410, 196), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
-            tweaks = new CheckedListBox { Location = new Point(10, 20), Size = new Size(390, 136), CheckOnClick = true, BorderStyle = BorderStyle.None, BackColor = Paper };
+            var gTw = new GroupBox { Text = "Game settings (WTF\\Config.wtf)", Location = new Point(268, 242), Size = new Size(410, 196), Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right };
+            tweaks = new CheckedListBox { Location = new Point(10, 20), Size = new Size(390, 136), CheckOnClick = true, BorderStyle = BorderStyle.None, BackColor = Paper, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom };
             foreach (var t in TweakList) tweaks.Items.Add(t.label);
             var btnTw = Btn("Apply settings", 10, 158, 120, 30);
             lblCfg = new Label { Location = new Point(136, 164), Size = new Size(264, 24), ForeColor = Color.DimGray };
             gTw.Controls.AddRange(new Control[] { tweaks, btnTw, lblCfg });
-            p.Controls.AddRange(new Control[] { lvChecks, btnRun, btnRealm, btnConn, btnLnk, btnLnkL, gOpt, gTw });
+            p.Controls.AddRange(new Control[] { lvChecks, row, gOpt, gTw });
 
             btnRun.Click += (s, e) => RunChecks();
             btnRealm.Click += (s, e) => Guard(() => { Game.SetRealm(GamePath); RunChecks(); });
@@ -399,6 +466,7 @@ namespace KriisLauncher
         void BuildAddons(TabPage p)
         {
             lblAdd = Lbl("Pick an account and character, tick the add-ons you want, then Save. The game reads this per character.", 12, 10, 660, 38);
+            lblAdd.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             p.Controls.Add(Lbl("Account", 12, 52, 60)); cbAcct = new ComboBox { Location = new Point(76, 49), Size = new Size(160, 26), DropDownStyle = ComboBoxStyle.DropDownList };
             p.Controls.Add(Lbl("Character", 250, 52, 70)); cbChar = new ComboBox { Location = new Point(324, 49), Size = new Size(260, 26), DropDownStyle = ComboBoxStyle.DropDownList };
             lstAdd = new CheckedListBox { Location = new Point(12, 84), Size = new Size(664, 300), CheckOnClick = true, MultiColumn = true, ColumnWidth = 220, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom };
@@ -487,7 +555,7 @@ namespace KriisLauncher
         void BuildAccount(TabPage p)
         {
             // ---- signed out: Sign in | Register ----
-            pnlOut = new Panel { Dock = DockStyle.Fill };
+            pnlOut = new Panel { Dock = DockStyle.Fill, Size = new Size(688, 392) };
             acctOutTabs = new TabControl { Location = new Point(8, 8), Size = new Size(672, 380), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom };
             // v1.2 (Chris: "reasonable minimum password requirements and email/account name separation. create ability to send a
             // password reset"): Register asks for an email that is NOT the account name; a Reset password tab sends a code by email.
@@ -535,8 +603,8 @@ namespace KriisLauncher
             AcceptButtonFor(xPass2, btnReset);
 
             // ---- signed in: account header, Characters | Change password, Sign out ----
-            pnlIn = new Panel { Dock = DockStyle.Fill, Visible = false };
-            lblAcct = Lbl("", 12, 12, 520, 24); lblAcct.Font = new Font(Font.FontFamily, 11F, FontStyle.Bold); lblAcct.ForeColor = Ice;
+            pnlIn = new Panel { Dock = DockStyle.Fill, Visible = false, Size = new Size(688, 392) };
+            lblAcct = Lbl("", 12, 12, 450, 24); lblAcct.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right; lblAcct.Font = new Font(Font.FontFamily, 11F, FontStyle.Bold); lblAcct.ForeColor = Ice;
             btnLogout = Btn("Sign out", 578, 8, 100, 30); btnLogout.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             var btnRefresh = Btn("Refresh", 472, 8, 100, 30); btnRefresh.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             var inTabs = new TabControl { Location = new Point(8, 44), Size = new Size(672, 340), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom };

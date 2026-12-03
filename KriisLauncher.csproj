@@ -10,8 +10,8 @@
     <Nullable>disable</Nullable>
     <AssemblyName>KriisLauncher</AssemblyName>
     <RootNamespace>KriisLauncher</RootNamespace>
-    <Version>1.2.1</Version>
-    <FileVersion>1.2.1.0</FileVersion>
+    <Version>1.3.0</Version>
+    <FileVersion>1.3.0.0</FileVersion>
     <Company>Kriis</Company>
     <Product>Kriis Launcher</Product>
     <AssemblyTitle>Kriis Launcher - WoW 3.3.5a for the Kriis realm</AssemblyTitle>

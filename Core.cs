@@ -34,7 +34,17 @@ namespace KriisLauncher
         public static bool IsLan => Server == LanServer;
         public static string Realm => IsLan ? LanRealm : PublicRealm;
         public static string Invite = "";          // X-Kriis-Invite for game files from outside (settings.invite)
-        public const string Version = "1.2.1";
+        // v1.3: the version comes from the exe's own version stamp (csproj <Version>), so the updater compares like with like
+        public static readonly string Version = ReadVersion();
+        static string ReadVersion()
+        {
+            try
+            {
+                var v = FileVersionInfo.GetVersionInfo(System.Reflection.Assembly.GetExecutingAssembly().Location);
+                return $"{v.FileMajorPart}.{v.FileMinorPart}.{v.FileBuildPart}";
+            }
+            catch { return "0.0.0"; }
+        }
 
         // pick the LAN server if it answers within 3 s, else the public one (also if that fails - errors then say so)
         public static string ResolveServer()
@@ -120,6 +130,7 @@ namespace KriisLauncher
         public string path = @"C:\Games\WoW-3.3.5a";
         public bool hd = true;
         public string invite = "";   // v1.1: invite code for players outside the home network
+        public bool auto = true;     // v1.3: keep the launcher and game up to date automatically
         static string File_ => Path.Combine(App.Dir, "settings.json");
 
         public static Settings Load()
@@ -133,6 +144,7 @@ namespace KriisLauncher
                     if (App.Str(d, "path") != "") s.path = App.Str(d, "path");
                     if (d.ContainsKey("hd") && d["hd"] is bool b) s.hd = b;
                     s.invite = App.Str(d, "invite");
+                    if (d.ContainsKey("auto") && d["auto"] is bool au) s.auto = au;
                 }
             }
             catch { }
@@ -144,7 +156,7 @@ namespace KriisLauncher
             try
             {
                 Directory.CreateDirectory(App.Dir);
-                File.WriteAllText(File_, App.Json().Serialize(new Dictionary<string, object> { ["path"] = path, ["hd"] = hd, ["invite"] = invite }), Encoding.ASCII);
+                File.WriteAllText(File_, App.Json().Serialize(new Dictionary<string, object> { ["path"] = path, ["hd"] = hd, ["invite"] = invite, ["auto"] = auto }), Encoding.ASCII);
             }
             catch (Exception e) { App.Log("settings save failed: " + e.Message); }
         }
@@ -564,6 +576,73 @@ namespace KriisLauncher
             using var w = App.Web();
             return App.ParseObj(w.DownloadString(App.Server + "/api/wow/public"));
         }
+    }
+
+    // v1.3 self-update (Chris: "make sure the launcher auto-updates and then auto-updates the game files as needed - within
+    // similar rules to normal launchers"). Source order: the Kriis server's /wow/launcher.json {version, url, sha256}, then
+    // GitHub kriis-wow-335a/kriis-launcher latest release (asset digest). Never runs a file whose SHA-256 or version stamp
+    // doesn't match. The old exe is kept in archive\ beside it.
+    class UpdateInfo { public Version Ver; public string Url, Sha, From; }
+
+    static class Updater
+    {
+        public static UpdateInfo Latest()
+        {
+            try
+            {
+                using var w = App.Web();
+                var j = App.ParseObj(w.DownloadString(App.Server + "/wow/launcher.json"));
+                var url = App.Str(j, "url");
+                if (url.StartsWith("/")) url = App.Server + url;
+                var info = new UpdateInfo { Ver = new Version(App.Str(j, "version")), Url = url, Sha = App.Str(j, "sha256").ToLowerInvariant(), From = "the Kriis server" };
+                if (info.Sha.Length == 64 && url != "") return info;
+            }
+            catch (Exception e) { App.Log("update check (server): " + e.Message); }
+            try
+            {
+                ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+                using var w = App.Web();
+                var rel = App.ParseObj(w.DownloadString("https://api.github.com/repos/kriis-wow-335a/kriis-launcher/releases/latest"));
+                var asset = App.Arr(rel, "assets").FirstOrDefault(a => App.Str(a, "name").Equals("KriisLauncher.exe", StringComparison.OrdinalIgnoreCase));
+                var digest = asset == null ? "" : App.Str(asset, "digest");
+                if (asset != null && digest.StartsWith("sha256:"))
+                    return new UpdateInfo { Ver = new Version(App.Str(rel, "tag_name").TrimStart('v', 'V')), Url = App.Str(asset, "browser_download_url"),
+                                            Sha = digest.Substring(7).ToLowerInvariant(), From = "GitHub" };
+            }
+            catch (Exception e) { App.Log("update check (GitHub): " + e.Message); }
+            return null;
+        }
+
+        public static bool IsNewer(UpdateInfo u) => u != null && u.Ver > new Version(App.Version);
+
+        // returns null on success (the new launcher has been started; the caller must exit), else a reason
+        public static string Apply(UpdateInfo u)
+        {
+            var exe = System.Windows.Forms.Application.ExecutablePath;
+            var dir = Path.GetDirectoryName(exe);
+            var neu = Path.Combine(dir, "KriisLauncher.exe.new");
+            try
+            {
+                using (var w = App.Web()) w.DownloadFile(u.Url, neu);
+                var got = BitConverter.ToString(SHA256.Create().ComputeHash(File.ReadAllBytes(neu))).Replace("-", "").ToLowerInvariant();
+                if (got != u.Sha) { File.Delete(neu); return "the download failed its checksum (left the current launcher alone)"; }
+                var fv = FileVersionInfo.GetVersionInfo(neu);
+                var nv = new Version(fv.FileMajorPart, fv.FileMinorPart, fv.FileBuildPart);
+                if (nv < u.Ver || fv.ProductName != "Kriis Launcher") { File.Delete(neu); return "the download is not the expected Kriis Launcher version"; }
+                var arch = Path.Combine(dir, "archive");
+                Directory.CreateDirectory(arch);
+                var old = Path.Combine(arch, "KriisLauncher.exe.bak-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-v" + App.Version);
+                File.Move(exe, old);                    // a running exe can be renamed on Windows
+                File.Move(neu, exe);
+                App.Log($"launcher updated {App.Version} -> {u.Ver} from {u.From}; old copy {old}");
+                Process.Start(new ProcessStartInfo(exe, "--updated " + App.Version) { WorkingDirectory = dir, UseShellExecute = false });
+                return null;
+            }
+            catch (UnauthorizedAccessException) { TryDelete(neu); return "no permission to replace the launcher in " + dir + " (move it to a folder you own)"; }
+            catch (Exception e) { TryDelete(neu); App.Log("update failed: " + e); return e.Message; }
+        }
+
+        static void TryDelete(string f) { try { if (File.Exists(f)) File.Delete(f); } catch { } }
     }
 
     class ApiError : Exception
