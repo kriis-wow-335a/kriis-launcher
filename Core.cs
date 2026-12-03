@@ -1,0 +1,517 @@
+// Core.cs - Kriis Launcher engine: settings, log, JSON, file sync, game-folder helpers, server API.
+// Sync rules match OKPC's Kriis-WoW-Sync.ps1 v1.2: manifest of path/size/sha256, cache file .kriis-sync-cache.json (same
+// format), norm_sha256 for a 4GB-patched Wow.exe, replaced files go to an archive\ folder beside them, nothing is deleted.
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Net;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
+using System.Web.Script.Serialization;
+
+namespace KriisLauncher
+{
+    static class App
+    {
+        public const string Server = "http://192.168.8.109:7393";
+        public const string Realm = "192.168.8.109";
+        public const string Version = "1.0";
+        public static readonly string Dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "KriisLauncher");
+        public static readonly string LogDir = Path.Combine(Dir, "logs");
+        static readonly object logLock = new object();
+
+        public static void Log(string msg)
+        {
+            try
+            {
+                Directory.CreateDirectory(LogDir);
+                lock (logLock)
+                    File.AppendAllText(Path.Combine(LogDir, "launcher-" + DateTime.Now.ToString("yyyyMMdd") + ".log"),
+                        DateTime.Now.ToString("HH:mm:ss ") + msg + Environment.NewLine);
+            }
+            catch { }
+        }
+
+        public static JavaScriptSerializer Json() => new JavaScriptSerializer { MaxJsonLength = int.MaxValue, RecursionLimit = 200 };
+        public static Dictionary<string, object> ParseObj(string s) => (Dictionary<string, object>)Json().DeserializeObject(s);
+        public static string Str(Dictionary<string, object> d, string k) => d != null && d.TryGetValue(k, out var v) && v != null ? Convert.ToString(v) : "";
+        public static long Num(Dictionary<string, object> d, string k) => d != null && d.TryGetValue(k, out var v) && v != null ? Convert.ToInt64(v) : 0;
+        public static IEnumerable<Dictionary<string, object>> Arr(Dictionary<string, object> d, string k)
+        {
+            if (d == null || !d.TryGetValue(k, out var v) || v == null) yield break;
+            foreach (var o in (IEnumerable)v) if (o is Dictionary<string, object> x) yield return x;
+        }
+
+        public static WebClient Web()
+        {
+            var w = new WebClient { Encoding = Encoding.UTF8 };
+            w.Headers[HttpRequestHeader.UserAgent] = "KriisLauncher/" + Version;
+            return w;
+        }
+
+        public static void Archive(string file, string why)
+        {
+            // move a file into archive\ beside it (never delete)
+            var dir = Path.GetDirectoryName(file);
+            var arch = Path.Combine(dir, "archive");
+            Directory.CreateDirectory(arch);
+            var dst = Path.Combine(arch, Path.GetFileName(file) + ".bak-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-" + why);
+            File.Move(file, dst);
+        }
+
+        public static void BackupCopy(string file, string why)
+        {
+            if (!File.Exists(file)) return;
+            var arch = Path.Combine(Path.GetDirectoryName(file), "archive");
+            Directory.CreateDirectory(arch);
+            File.Copy(file, Path.Combine(arch, Path.GetFileName(file) + ".bak-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-" + why));
+        }
+    }
+
+    class Settings
+    {
+        public string path = @"C:\Games\WoW-3.3.5a";
+        public bool hd = true;
+        static string File_ => Path.Combine(App.Dir, "settings.json");
+
+        public static Settings Load()
+        {
+            var s = new Settings();
+            try
+            {
+                if (File.Exists(File_))
+                {
+                    var d = App.ParseObj(File.ReadAllText(File_));
+                    if (App.Str(d, "path") != "") s.path = App.Str(d, "path");
+                    if (d.ContainsKey("hd") && d["hd"] is bool b) s.hd = b;
+                }
+            }
+            catch { }
+            return s;
+        }
+
+        public void Save()
+        {
+            try
+            {
+                Directory.CreateDirectory(App.Dir);
+                File.WriteAllText(File_, App.Json().Serialize(new Dictionary<string, object> { ["path"] = path, ["hd"] = hd }), Encoding.ASCII);
+            }
+            catch (Exception e) { App.Log("settings save failed: " + e.Message); }
+        }
+    }
+
+    class SyncResult { public int Ok, Need; public long NeedBytes; public string Error; public bool Cancelled; }
+
+    static class Sync
+    {
+        static string Sha(string file)
+        {
+            using var s = File.OpenRead(file);
+            using var h = SHA256.Create();
+            return BitConverter.ToString(h.ComputeHash(s)).Replace("-", "").ToLowerInvariant();
+        }
+
+        // sha256 with the two PE header fields the "4GB patch" changes zeroed (LARGE_ADDRESS_AWARE bit, header CheckSum)
+        public static string NormSha(string file)
+        {
+            var b = File.ReadAllBytes(file);
+            if (b.Length < 0x40) return null;
+            int pe = BitConverter.ToInt32(b, 0x3C);
+            if (pe < 0 || pe + 92 > b.Length || b[pe] != 0x50 || b[pe + 1] != 0x45) return null;
+            b[pe + 22] = (byte)(b[pe + 22] & 0xDF);
+            for (int k = 0; k < 4; k++) b[pe + 88 + k] = 0;
+            using var h = SHA256.Create();
+            return BitConverter.ToString(h.ComputeHash(b)).Replace("-", "").ToLowerInvariant();
+        }
+
+        public static SyncResult Run(string root, bool noHD, bool checkOnly, Action<int, string> report, CancellationToken ct)
+        {
+            var r = new SyncResult();
+            try
+            {
+                Directory.CreateDirectory(root);
+                report(0, "Reading the server's file list...");
+                Dictionary<string, object> man;
+                using (var w = App.Web()) man = App.ParseObj(w.DownloadString(App.Server + "/wow/manifest.json"));
+                var files = App.Arr(man, "files").Where(f => !(noHD && App.Str(f, "group") == "hd")).ToList();
+
+                var cacheFile = Path.Combine(root, ".kriis-sync-cache.json");
+                var cache = new Dictionary<string, Dictionary<string, object>>();
+                if (File.Exists(cacheFile))
+                {
+                    try
+                    {
+                        foreach (var kv in App.ParseObj(File.ReadAllText(cacheFile)))
+                            if (kv.Value is Dictionary<string, object> c) cache[kv.Key] = c;
+                    }
+                    catch { }
+                }
+
+                var need = new List<Dictionary<string, object>>();
+                int i = 0;
+                foreach (var f in files)
+                {
+                    i++;
+                    if (ct.IsCancellationRequested) { r.Cancelled = true; report(0, "Stopped."); return r; }
+                    report((int)(30L * i / Math.Max(1, files.Count)), null);
+                    string rel = App.Str(f, "path"), sha = App.Str(f, "sha256");
+                    long size = App.Num(f, "size");
+                    var local = Path.Combine(root, rel.Replace('/', '\\'));
+                    var fi = new FileInfo(local);
+                    if (fi.Exists && fi.Length == size)
+                    {
+                        long ticks = fi.LastWriteTimeUtc.Ticks;
+                        if (cache.TryGetValue(rel, out var c) && App.Num(c, "ticks") == ticks && App.Str(c, "sha256") == sha) { r.Ok++; continue; }
+                        report(-1, "Checking " + rel + "...");
+                        if (Sha(local) == sha) { cache[rel] = new Dictionary<string, object> { ["ticks"] = ticks, ["sha256"] = sha }; r.Ok++; continue; }
+                        var norm = App.Str(f, "norm_sha256");
+                        if (norm != "" && NormSha(local) == norm) { cache[rel] = new Dictionary<string, object> { ["ticks"] = ticks, ["sha256"] = sha }; r.Ok++; continue; }
+                    }
+                    need.Add(f);
+                }
+                SaveCache(cacheFile, cache);
+                r.Need = need.Count;
+                r.NeedBytes = need.Sum(f => App.Num(f, "size"));
+                double gb = Math.Round(r.NeedBytes / 1073741824.0, 2);
+                if (checkOnly || need.Count == 0)
+                {
+                    report(100, need.Count == 0 ? $"Up to date ({r.Ok} files)." : $"{need.Count} files to download ({gb} GB). Press Install / Update.");
+                    App.Log($"check {root}: ok {r.Ok}, need {need.Count} ({gb} GB)");
+                    return r;
+                }
+
+                long done = 0; int n = 0;
+                using (var w = App.Web())
+                {
+                    foreach (var f in need)
+                    {
+                        n++;
+                        if (ct.IsCancellationRequested) { r.Cancelled = true; report(-1, "Stopped. Press Install / Update to continue."); break; }
+                        string rel = App.Str(f, "path"), sha = App.Str(f, "sha256");
+                        long size = App.Num(f, "size");
+                        var local = Path.Combine(root, rel.Replace('/', '\\'));
+                        Directory.CreateDirectory(Path.GetDirectoryName(local));
+                        report(-1, $"Downloading {n}/{need.Count}: {rel} ({Math.Round(size / 1048576.0, 1)} MB)");
+                        var url = App.Server + "/wow/file?g=" + Uri.EscapeDataString(App.Str(f, "group")) + "&p=" + Uri.EscapeDataString(rel);
+                        var part = local + ".part";
+                        w.DownloadFile(url, part);
+                        if (Sha(part) != sha) { File.Delete(part); throw new Exception("checksum mismatch on " + rel + " - press Install / Update again"); }
+                        if (File.Exists(local)) App.Archive(local, "replaced");
+                        File.Move(part, local);
+                        cache[rel] = new Dictionary<string, object> { ["ticks"] = new FileInfo(local).LastWriteTimeUtc.Ticks, ["sha256"] = sha };
+                        done += size;
+                        report(30 + (int)(70L * done / Math.Max(1L, r.NeedBytes)), null);
+                        if (n % 20 == 0) SaveCache(cacheFile, cache);
+                    }
+                }
+                SaveCache(cacheFile, cache);
+                if (!r.Cancelled)
+                {
+                    r.Need = 0;
+                    Game.SetRealm(root);
+                    report(100, $"Done - {need.Count} files installed. Press PLAY.");
+                }
+                App.Log($"install {root}: {n} files downloaded{(r.Cancelled ? " (stopped)" : "")}");
+            }
+            catch (Exception e)
+            {
+                r.Error = e.Message;
+                report(-1, "Problem: " + e.Message);
+                App.Log("sync error: " + e);
+            }
+            return r;
+        }
+
+        static void SaveCache(string file, Dictionary<string, Dictionary<string, object>> cache)
+        {
+            var tmp = file + ".tmp";
+            File.WriteAllText(tmp, App.Json().Serialize(cache), Encoding.ASCII);
+            if (File.Exists(file)) File.Delete(file);   // the cache is ours and is rebuilt any time; replaced atomically
+            File.Move(tmp, file);
+        }
+    }
+
+    static class Game
+    {
+        public static readonly string[] Locales = { "enUS", "enGB", "deDE", "frFR", "esES", "esMX", "ruRU", "koKR", "zhCN", "zhTW" };
+
+        public static IEnumerable<string> LocaleDirs(string root)
+        {
+            var data = Path.Combine(root, "Data");
+            if (!Directory.Exists(data)) yield break;
+            foreach (var d in Directory.GetDirectories(data))
+                if (Locales.Contains(Path.GetFileName(d))) yield return d;
+        }
+
+        public static string RealmLine => "set realmlist " + App.Realm;
+
+        public static void SetRealm(string root)
+        {
+            foreach (var d in LocaleDirs(root))
+            {
+                var rl = Path.Combine(d, "realmlist.wtf");
+                if (File.Exists(rl) && File.ReadAllText(rl).Trim().Equals(RealmLine, StringComparison.OrdinalIgnoreCase)) continue;
+                App.BackupCopy(rl, "launcher");
+                File.WriteAllText(rl, RealmLine + "\r\n", Encoding.ASCII);
+            }
+        }
+
+        public static string ExeVersion(string root)
+        {
+            var exe = Path.Combine(root, "Wow.exe");
+            if (!File.Exists(exe)) return null;
+            var v = FileVersionInfo.GetVersionInfo(exe);
+            return $"{v.FileMajorPart}.{v.FileMinorPart}.{v.FileBuildPart}.{v.FilePrivatePart}";
+        }
+
+        // ---- 4 GB (LARGE_ADDRESS_AWARE) flag ----
+        public static bool? IsLaa(string root)
+        {
+            var exe = Path.Combine(root, "Wow.exe");
+            if (!File.Exists(exe)) return null;
+            using var f = File.OpenRead(exe);
+            var b = new byte[4096];
+            f.Read(b, 0, b.Length);
+            int pe = BitConverter.ToInt32(b, 0x3C);
+            if (pe + 24 > b.Length) return null;
+            return (b[pe + 22] & 0x20) != 0;
+        }
+
+        public static void SetLaa(string root, bool on)
+        {
+            var exe = Path.Combine(root, "Wow.exe");
+            var b = File.ReadAllBytes(exe);
+            int pe = BitConverter.ToInt32(b, 0x3C);
+            if (b[pe] != 0x50 || b[pe + 1] != 0x45) throw new Exception("Wow.exe is not a Windows program file");
+            bool cur = (b[pe + 22] & 0x20) != 0;
+            if (cur == on) return;
+            App.BackupCopy(exe, on ? "before-4GB" : "before-un4GB");
+            b[pe + 22] = (byte)(on ? b[pe + 22] | 0x20 : b[pe + 22] & 0xDF);
+            File.WriteAllBytes(exe, b);
+            App.Log($"4GB flag {(on ? "set" : "cleared")} on {exe}");
+        }
+
+        // ---- Config.wtf ----
+        public static string ConfigPath(string root) => Path.Combine(root, "WTF", "Config.wtf");
+
+        public static Dictionary<string, string> ReadConfig(string root)
+        {
+            var d = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var p = ConfigPath(root);
+            if (!File.Exists(p)) return d;
+            foreach (var line in File.ReadAllLines(p))
+            {
+                var m = System.Text.RegularExpressions.Regex.Match(line, "^\\s*SET\\s+(\\S+)\\s+\"(.*)\"", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                if (m.Success) d[m.Groups[1].Value] = m.Groups[2].Value;
+            }
+            return d;
+        }
+
+        public static void WriteConfig(string root, Dictionary<string, string> set)
+        {
+            var p = ConfigPath(root);
+            Directory.CreateDirectory(Path.GetDirectoryName(p));
+            var lines = File.Exists(p) ? File.ReadAllLines(p).ToList() : new List<string>();
+            App.BackupCopy(p, "launcher");
+            foreach (var kv in set)
+            {
+                var line = $"SET {kv.Key} \"{kv.Value}\"";
+                int idx = lines.FindIndex(l => System.Text.RegularExpressions.Regex.IsMatch(l, "^\\s*SET\\s+" + System.Text.RegularExpressions.Regex.Escape(kv.Key) + "\\s", System.Text.RegularExpressions.RegexOptions.IgnoreCase));
+                if (idx >= 0) lines[idx] = line; else lines.Add(line);
+            }
+            File.WriteAllLines(p, lines, Encoding.ASCII);
+        }
+
+        // ---- Vulkan (DXVK) ----
+        public static bool HasDxvk(string root) => File.Exists(Path.Combine(root, "d3d9.dll"));
+
+        public static string EnableDxvk(string root, Action<string> say)
+        {
+            var dst = Path.Combine(root, "d3d9.dll");
+            byte[] dll = null; string from;
+            using (var w = App.Web())
+            {
+                try { dll = w.DownloadData(App.Server + "/wow/extras/dxvk-x32-d3d9.dll"); from = "the Kriis server"; }
+                catch (WebException)
+                {
+                    say("Getting DXVK from GitHub (doitsujin/dxvk, latest release)...");
+                    ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+                    w.Headers[HttpRequestHeader.UserAgent] = "KriisLauncher/" + App.Version;
+                    var rel = App.ParseObj(w.DownloadString("https://api.github.com/repos/doitsujin/dxvk/releases/latest"));
+                    var asset = App.Arr(rel, "assets").FirstOrDefault(a => App.Str(a, "name").EndsWith(".tar.gz") && !App.Str(a, "name").Contains("native"));
+                    if (asset == null) throw new Exception("no DXVK download found on GitHub");
+                    w.Headers[HttpRequestHeader.UserAgent] = "KriisLauncher/" + App.Version;
+                    var tgz = w.DownloadData(App.Str(asset, "browser_download_url"));
+                    dll = TarGzFile(tgz, "/x32/d3d9.dll");
+                    from = "GitHub " + App.Str(rel, "tag_name");
+                }
+            }
+            if (dll == null || dll.Length < 100000 || dll[0] != (byte)'M' || dll[1] != (byte)'Z') throw new Exception("the DXVK download does not look like a DLL");
+            if (File.Exists(dst)) App.Archive(dst, "replaced");
+            File.WriteAllBytes(dst, dll);
+            var conf = Path.Combine(root, "dxvk.conf");
+            if (!File.Exists(conf))
+                File.WriteAllText(conf, "# dxvk.conf - written by Kriis Launcher. DXVK runs the game's Direct3D 9 on Vulkan.\r\n# Remove d3d9.dll (Configure tab: Vulkan off) to go back to plain Direct3D.\r\nd3d9.samplerAnisotropy = 16\r\n", Encoding.ASCII);
+            App.Log("DXVK enabled from " + from + ", sha256 " + BitConverter.ToString(SHA256.Create().ComputeHash(dll)).Replace("-", "").ToLowerInvariant());
+            return from;
+        }
+
+        public static void DisableDxvk(string root)
+        {
+            foreach (var n in new[] { "d3d9.dll", "dxvk.conf" })
+            {
+                var p = Path.Combine(root, n);
+                if (File.Exists(p)) App.Archive(p, "vulkan-off");
+            }
+            App.Log("DXVK disabled in " + root);
+        }
+
+        static byte[] TarGzFile(byte[] tgz, string endsWith)
+        {
+            using var gz = new GZipStream(new MemoryStream(tgz), CompressionMode.Decompress);
+            using var ms = new MemoryStream();
+            gz.CopyTo(ms);
+            var t = ms.ToArray();
+            int pos = 0;
+            while (pos + 512 <= t.Length)
+            {
+                var name = Encoding.ASCII.GetString(t, pos, 100).TrimEnd('\0');
+                if (name == "") break;
+                var prefix = Encoding.ASCII.GetString(t, pos + 345, 155).TrimEnd('\0');
+                if (prefix != "") name = prefix + "/" + name;
+                var sizeStr = Encoding.ASCII.GetString(t, pos + 124, 12).Trim('\0', ' ');
+                long size = sizeStr == "" ? 0 : Convert.ToInt64(sizeStr, 8);
+                char type = (char)t[pos + 156];
+                pos += 512;
+                if ((type == '0' || type == '\0') && name.EndsWith(endsWith))
+                {
+                    var o = new byte[size];
+                    Array.Copy(t, pos, o, 0, size);
+                    return o;
+                }
+                pos += (int)((size + 511) / 512 * 512);
+            }
+            return null;
+        }
+
+        // ---- add-ons (3.3.5a keeps AddOns.txt per character: WTF\Account\<ACCT>\<Realm>\<Char>\AddOns.txt) ----
+        public static List<string> Accounts(string root)
+        {
+            var a = Path.Combine(root, "WTF", "Account");
+            return Directory.Exists(a) ? Directory.GetDirectories(a).Select(Path.GetFileName).OrderBy(x => x).ToList() : new List<string>();
+        }
+
+        public static List<string> Characters(string root, string acct)
+        {
+            var list = new List<string>();
+            var a = Path.Combine(root, "WTF", "Account", acct);
+            if (!Directory.Exists(a)) return list;
+            foreach (var realm in Directory.GetDirectories(a))
+            {
+                if (Path.GetFileName(realm).Equals("SavedVariables", StringComparison.OrdinalIgnoreCase)) continue;
+                foreach (var ch in Directory.GetDirectories(realm))
+                    if (!Path.GetFileName(ch).Equals("archive", StringComparison.OrdinalIgnoreCase))
+                        list.Add(Path.GetFileName(realm) + "\\" + Path.GetFileName(ch));
+            }
+            return list;
+        }
+
+        public static List<string> AddonFolders(string root)
+        {
+            var d = Path.Combine(root, "Interface", "AddOns");
+            if (!Directory.Exists(d)) return new List<string>();
+            return Directory.GetDirectories(d).Select(Path.GetFileName)
+                .Where(n => !n.StartsWith("Blizzard_", StringComparison.OrdinalIgnoreCase) && !n.Equals("archive", StringComparison.OrdinalIgnoreCase))
+                .OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToList();
+        }
+
+        public static HashSet<string> DisabledAddons(string file)
+        {
+            var off = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (!File.Exists(file)) return off;
+            foreach (var l in File.ReadAllLines(file))
+            {
+                var i = l.LastIndexOf(':');
+                if (i > 0 && l.Substring(i + 1).Trim().Equals("disabled", StringComparison.OrdinalIgnoreCase)) off.Add(l.Substring(0, i).Trim());
+            }
+            return off;
+        }
+
+        // ---- desktop shortcut ----
+        public static string MakeShortcut(string name, string target, string workDir, string args, string desc)
+        {
+            var desk = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+            var lnk = Path.Combine(desk, name + ".lnk");
+            var t = Type.GetTypeFromProgID("WScript.Shell");
+            object sh = Activator.CreateInstance(t);
+            object sc = t.InvokeMember("CreateShortcut", System.Reflection.BindingFlags.InvokeMethod, null, sh, new object[] { lnk });
+            var st = sc.GetType();
+            st.InvokeMember("TargetPath", System.Reflection.BindingFlags.SetProperty, null, sc, new object[] { target });
+            st.InvokeMember("WorkingDirectory", System.Reflection.BindingFlags.SetProperty, null, sc, new object[] { workDir });
+            st.InvokeMember("Arguments", System.Reflection.BindingFlags.SetProperty, null, sc, new object[] { args ?? "" });
+            st.InvokeMember("Description", System.Reflection.BindingFlags.SetProperty, null, sc, new object[] { desc });
+            st.InvokeMember("IconLocation", System.Reflection.BindingFlags.SetProperty, null, sc, new object[] { target + ",0" });
+            st.InvokeMember("Save", System.Reflection.BindingFlags.InvokeMethod, null, sc, null);
+            return lnk;
+        }
+
+        public static bool TcpOpen(string host, int port, int ms = 3000)
+        {
+            try
+            {
+                using var c = new TcpClient();
+                var ar = c.BeginConnect(host, port, null, null);
+                return ar.AsyncWaitHandle.WaitOne(ms) && c.Connected;
+            }
+            catch { return false; }
+        }
+    }
+
+    // ---- the realm's account API (same calls as the web dashboard) ----
+    class Api
+    {
+        public string Session = "";
+        public string User = "";
+        public int Gm = -1;
+
+        public Dictionary<string, object> Call(string path, Dictionary<string, object> body = null)
+        {
+            using var w = App.Web();
+            w.Headers[HttpRequestHeader.ContentType] = "application/json";
+            w.Headers["X-Game-Servers"] = "1";
+            w.Headers["X-Account-Session"] = Session;
+            try
+            {
+                return App.ParseObj(w.UploadString(App.Server + path, "POST", App.Json().Serialize(body ?? new Dictionary<string, object>())));
+            }
+            catch (WebException e) when (e.Response is HttpWebResponse r)
+            {
+                string msg = "HTTP " + (int)r.StatusCode;
+                try
+                {
+                    using var sr = new StreamReader(r.GetResponseStream());
+                    var d = App.ParseObj(sr.ReadToEnd());
+                    msg = App.Str(d, "error") != "" ? App.Str(d, "error") : App.Str(d, "msg") != "" ? App.Str(d, "msg") : msg;
+                }
+                catch { }
+                if (r.StatusCode == HttpStatusCode.Unauthorized && !path.EndsWith("/login")) { Session = ""; User = ""; Gm = -1; }
+                throw new ApiError(msg, (int)r.StatusCode);
+            }
+        }
+
+        public Dictionary<string, object> Public()
+        {
+            using var w = App.Web();
+            return App.ParseObj(w.DownloadString(App.Server + "/api/wow/public"));
+        }
+    }
+
+    class ApiError : Exception { public int Code; public ApiError(string m, int c) : base(m) { Code = c; } }
+}

@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Kriis Launcher (2026-12-02, KriisPC Claude). Chris: "make an exe that won't get flagged" / "something that doesn't require
+       extra installs like .Net to run" -> .NET Framework 4.8, which is built into Windows 10 and 11. Plain compiled WinForms,
+       no packer, no PowerShell wrapper. Build: dotnet build -c Release  (output bin\Release\net48\KriisLauncher.exe) -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <LangVersion>10</LangVersion>
+    <Nullable>disable</Nullable>
+    <AssemblyName>KriisLauncher</AssemblyName>
+    <RootNamespace>KriisLauncher</RootNamespace>
+    <Version>1.0.0</Version>
+    <FileVersion>1.0.0.0</FileVersion>
+    <Company>Kriis</Company>
+    <Product>Kriis Launcher</Product>
+    <AssemblyTitle>Kriis Launcher - WoW 3.3.5a for the Kriis realm</AssemblyTitle>
+    <Description>Installs, configures and starts World of Warcraft 3.3.5a for the private Kriis realm.</Description>
+    <Copyright>2026 Kriis</Copyright>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>kriis.ico</ApplicationIcon>
+    <DebugType>none</DebugType>
+    <Deterministic>true</Deterministic>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="System.Web.Extensions" />
+  </ItemGroup>
+</Project>
