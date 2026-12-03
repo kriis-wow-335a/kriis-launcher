@@ -21,18 +21,19 @@ namespace KriisLauncher
     {
         // v1.1: two ways in. At home / on Tailscale: the LAN server (all features). Outside: the public site (game files with an
         // invite code, register, realm status; no sign-in - /api/wow/me is LAN-only by Chris's rule "no logins on the public site").
-        public const string LanServer = "http://192.168.8.109:7393", PublicServer = "https://wow.wernercd.com";
+        // v1.5: hosts/ports/realmlist come from Facts (server /wow/facts.json), these are only the built-in fallbacks
+        public static string LanServer => "http://" + Facts.LanHost + ":7393";
+        public static string PublicServer => "https://" + Facts.PublicHost;
         // v1.2.1 (OKPC 2026-12-02, Chris: "move the ports to non-standard ports"): outside players log in on 43724 and the realm
         // sends them to world port 48085; at home the standard 3724 (login) / 8085 (world) stay.
-        public const string LanRealm = "192.168.8.109", PublicRealm = "wow.wernercd.com:43724";
-        public const string LanHost = "192.168.8.109", PublicHost = "wow.wernercd.com";
-        public static string RealmHost => IsLan ? LanHost : PublicHost;
-        public static int LoginPort => IsLan ? 3724 : 43724;
-        public static int WorldPort => IsLan ? 8085 : 48085;
+        public static string RealmHost => IsLan ? Facts.LanHost : Facts.PublicHost;
+        public static int LoginPort => IsLan ? Facts.LanLogin : Facts.PublicLogin;
+        public static int WorldPort => IsLan ? Facts.LanWorld : Facts.PublicWorld;
         public static int WebPort => IsLan ? 7393 : 443;
         public static string Server = LanServer;
         public static bool IsLan => Server == LanServer;
-        public static string Realm => IsLan ? LanRealm : PublicRealm;
+        public static string RealmLine => IsLan ? Facts.LanRealmlist : Facts.PublicRealmlist;
+        public static string Realm => RealmLine.Substring("set realmlist ".Length).Trim();
         public static string Invite = "";          // X-Kriis-Invite for game files from outside (settings.invite)
         // v1.3: the version comes from the exe's own version stamp (csproj <Version>), so the updater compares like with like
         public static readonly string Version = ReadVersion();
@@ -176,6 +177,56 @@ namespace KriisLauncher
         {
             try { return string.IsNullOrEmpty(blob) ? "" : Encoding.UTF8.GetString(ProtectedData.Unprotect(Convert.FromBase64String(blob), Entropy, DataProtectionScope.CurrentUser)); }
             catch { return ""; }
+        }
+    }
+
+    // v1.5: realm facts from the server's /wow/facts.json (OKPC keeps both websites on the same file).
+    static class Facts
+    {
+        public static string LanHost = "192.168.8.109", PublicHost = "wow.wernercd.com";
+        public static int LanLogin = 3724, PublicLogin = 43724, LanWorld = 8085, PublicWorld = 48085;
+        public static string LanRealmlist = "set realmlist 192.168.8.109", PublicRealmlist = "set realmlist wow.wernercd.com:43724";
+        public static string DxvkSha = "", Source = "built-in";
+        static string CacheFile => Path.Combine(App.Dir, "facts.json");
+        static readonly System.Text.RegularExpressions.Regex HostRx = new System.Text.RegularExpressions.Regex("^[A-Za-z0-9.-]{3,253}$");
+        static readonly System.Text.RegularExpressions.Regex RealmRx = new System.Text.RegularExpressions.Regex("^set realmlist [A-Za-z0-9.-]{3,253}(:[0-9]{2,5})?$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+        // all-or-nothing: a file with any bad value changes nothing
+        public static string Apply(Dictionary<string, object> d, string source)
+        {
+            string lh = App.Str(d, "lan_host"), ph = App.Str(d, "public_host"), lr = App.Str(d, "lan_realmlist"), pr = App.Str(d, "public_realmlist");
+            long ll = App.Num(d, "lan_login_port"), pl = App.Num(d, "public_login_port"), lw = App.Num(d, "lan_world_port"), pw = App.Num(d, "world_port");
+            string ds = App.Str(d, "dxvk_sha256").ToLowerInvariant();
+            if (!HostRx.IsMatch(lh) || !HostRx.IsMatch(ph)) return "bad host";
+            if (!RealmRx.IsMatch(lr) || !RealmRx.IsMatch(pr)) return "bad realmlist line";
+            foreach (var port in new[] { ll, pl, lw, pw }) if (port < 1 || port > 65535) return "bad port";
+            if (ds != "" && !System.Text.RegularExpressions.Regex.IsMatch(ds, "^[0-9a-f]{64}$")) return "bad dxvk sha256";
+            LanHost = lh; PublicHost = ph; LanRealmlist = lr; PublicRealmlist = pr;
+            LanLogin = (int)ll; PublicLogin = (int)pl; LanWorld = (int)lw; PublicWorld = (int)pw; DxvkSha = ds; Source = source;
+            return null;
+        }
+
+        public static void LoadCache()
+        {
+            try { if (File.Exists(CacheFile)) { var e = Apply(App.ParseObj(File.ReadAllText(CacheFile)), "saved copy"); if (e != null) App.Log("facts cache ignored: " + e); } }
+            catch (Exception ex) { App.Log("facts cache: " + ex.Message); }
+        }
+
+        // fetch from the server that answered; keep it if valid
+        public static bool Refresh()
+        {
+            try
+            {
+                string text; using (var w = App.Web()) text = w.DownloadString(App.Server + "/wow/facts.json");
+                var err = Apply(App.ParseObj(text), "server");
+                if (err != null) { App.Log("facts.json rejected: " + err); return false; }
+                Directory.CreateDirectory(App.Dir);
+                File.WriteAllText(CacheFile + ".tmp", text, Encoding.UTF8);
+                if (File.Exists(CacheFile)) File.Delete(CacheFile);
+                File.Move(CacheFile + ".tmp", CacheFile);
+                return true;
+            }
+            catch (Exception ex) { App.Log("facts.json: " + ex.Message); return false; }
         }
     }
 
@@ -326,7 +377,7 @@ namespace KriisLauncher
                 if (Locales.Contains(Path.GetFileName(d))) yield return d;
         }
 
-        public static string RealmLine => "set realmlist " + App.Realm;
+        public static string RealmLine => App.RealmLine;
 
         public static void SetRealm(string root)
         {
@@ -418,7 +469,8 @@ namespace KriisLauncher
                 {
                     // v1.1: the pinned, vetted copy OKPC hosts (dxvk 3.2 x32), checked against its published sha256
                     dll = w.DownloadData(App.Server + "/wow/extras/dxvk-x32-d3d9.dll");
-                    var want = w.DownloadString(App.Server + "/wow/extras/dxvk-x32-d3d9.dll.sha256").Trim().Split(' ', '\t')[0].ToLowerInvariant();
+                    var want = Facts.DxvkSha.Length == 64 ? Facts.DxvkSha
+                             : w.DownloadString(App.Server + "/wow/extras/dxvk-x32-d3d9.dll.sha256").Trim().Split(' ', '\t')[0].ToLowerInvariant();
                     var got = BitConverter.ToString(SHA256.Create().ComputeHash(dll)).Replace("-", "").ToLowerInvariant();
                     if (want.Length == 64 && got != want) throw new Exception("the DXVK download from the Kriis server failed its checksum - try again");
                     from = "the Kriis server (dxvk 3.2, checksum ok)";

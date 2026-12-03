@@ -77,6 +77,17 @@ namespace KriisLauncher
             var bad = Convert.FromBase64String(blob); bad[bad.Length / 2] ^= 0xFF;
             Check("tampered saved password is rejected", Secret.Unprotect(Convert.ToBase64String(bad)) == "");
             Check("empty stays empty", Secret.Protect("") == "" && Secret.Unprotect("") == "");
+            // v1.5 facts.json: valid file applies, any bad value changes nothing
+            Dictionary<string, object> F(string lh = "10.0.0.5", string pr = "set realmlist play.example.org:43724", long pl = 43724) => new Dictionary<string, object>
+            { ["lan_host"] = lh, ["public_host"] = "play.example.org", ["lan_realmlist"] = "set realmlist " + lh, ["public_realmlist"] = pr,
+              ["lan_login_port"] = 3724L, ["public_login_port"] = pl, ["lan_world_port"] = 8085L, ["world_port"] = 48085L };
+            var keep = (Facts.LanHost, Facts.PublicHost, Facts.LanRealmlist, Facts.PublicRealmlist, Facts.LanLogin, Facts.PublicLogin, Facts.LanWorld, Facts.PublicWorld, Facts.DxvkSha, Facts.Source);
+            Check("facts: valid file applies", Facts.Apply(F(), "test") == null && Facts.LanHost == "10.0.0.5" && Facts.PublicLogin == 43724);
+            Check("facts: bad host rejected, nothing changed", Facts.Apply(F(lh: "evil host;rm"), "test") != null && Facts.LanHost == "10.0.0.5");
+            Check("facts: bad realmlist rejected", Facts.Apply(F(pr: "set realmlist x\r\nset patchlist evil"), "test") != null && Facts.PublicRealmlist == "set realmlist play.example.org:43724");
+            Check("facts: bad port rejected", Facts.Apply(F(pl: 70000), "test") != null && Facts.PublicLogin == 43724);
+            Check("facts: missing fields rejected", Facts.Apply(new Dictionary<string, object>(), "test") != null);
+            (Facts.LanHost, Facts.PublicHost, Facts.LanRealmlist, Facts.PublicRealmlist, Facts.LanLogin, Facts.PublicLogin, Facts.LanWorld, Facts.PublicWorld, Facts.DxvkSha, Facts.Source) = keep;
         }
 
         // ---------------- B: server ----------------
@@ -124,6 +135,7 @@ namespace KriisLauncher
         {
             var (c, b) = Get("/api/wow/public");
             Check("public status answers", c == 200, "HTTP " + c);
+            Check("facts.json loads and validates", Facts.Refresh() && Facts.Source == "server", $"realm {App.Realm} login {App.LoginPort} world {App.WorldPort}");
 
             // account data needs a session
             (c, b) = Post("/api/wow/me/info", null);

@@ -174,7 +174,11 @@ namespace KriisLauncher
             Shown += async (s, e) =>
             {
                 lblRealm.Text = "Finding the Kriis server...";
+                Facts.LoadCache();                                   // v1.5: last good facts.json first
                 await Task.Run(() => App.ResolveServer());
+                var freshFacts = await Task.Run(() => Facts.Refresh());
+                if (freshFacts && !App.IsLan) await Task.Run(() => App.ResolveServer());   // the home host may have changed
+                if (tabs.SelectedTab == tCfg) RunChecks();            // refresh the checks with the server facts
                 await RefreshRealm(); UpdateMode();
                 if (settings.saveLogin && settings.savedUser != "" && tPass.Text != "" && App.IsLan) await SignIn();
                 if (await SelfUpdate()) return;          // v1.3: the launcher updates itself first...
@@ -393,6 +397,7 @@ namespace KriisLauncher
             lvChecks.Items.Clear();
             var root = GamePath;
             var ver = Game.ExeVersion(root);
+            AddCheck("Server facts", Facts.Source == "server" ? true : (bool?)null, "from " + Facts.Source + " - realm " + App.Realm + ", login " + App.LoginPort + ", world " + App.WorldPort);
             AddCheck("Game", ver == "3.3.5.12340", ver == null ? "no Wow.exe in " + root : "Wow.exe " + ver + (ver == "3.3.5.12340" ? " (3.3.5a)" : " - not 3.3.5a 12340"));
             if (ver == null) { chkLaa.Checked = chkVulkan.Checked = false; return; }
             var locs = Game.LocaleDirs(root).ToList();
@@ -401,7 +406,7 @@ namespace KriisLauncher
             {
                 var rl = Path.Combine(d, "realmlist.wtf");
                 var txt = File.Exists(rl) ? File.ReadAllText(rl).Trim() : "(missing)";
-                AddCheck("Realm list " + Path.GetFileName(d), txt.Equals(Game.RealmLine, StringComparison.OrdinalIgnoreCase), txt);
+                AddCheck("Realm list " + Path.GetFileName(d), txt.Equals(Game.RealmLine, StringComparison.OrdinalIgnoreCase), txt + (txt.Equals(Game.RealmLine, StringComparison.OrdinalIgnoreCase) ? "" : "  (should be: " + Game.RealmLine + ")"));
             }
             var laa = Game.IsLaa(root);
             chkLaa.Checked = laa == true;

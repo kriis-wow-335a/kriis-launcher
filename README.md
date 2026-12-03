@@ -30,6 +30,7 @@ spaces, not containing the account name, at least 4 different characters. The 3.
 - The hash cache is `.kriis-sync-cache.json` in the game folder, the same format as the PowerShell `Kriis-WoW-Sync.ps1`.
 - Passwords go only to the Kriis server. They are kept on the PC only if **Save my sign-in** is ticked - then encrypted with Windows DPAPI for the current Windows user (and the game's own account-name box is filled). Unticking wipes it. Settings and logs: `%APPDATA%\KriisLauncher\`.
 - **Auto-update:** on start the launcher updates itself (from the Kriis server's `/wow/launcher.json`, else the latest GitHub release; SHA-256 and version stamp checked, old exe kept in `archive\`), then updates the game files. PLAY updates first. Never while the game runs, never a first 20 GB install unasked. Untick *Keep the launcher and the game up to date automatically* to turn it off.
+- **Server facts:** realm hosts, login/world ports and both realmlist lines come from the server's `/wow/facts.json` (the same file both websites use). Order: built-in defaults, then the last good copy saved in `%APPDATA%\KriisLauncheracts.json`, then a fresh copy once the server answers. A file with any invalid value is ignored as a whole. Configure shows where the values came from.
 - Server order: `http://192.168.8.109:7393` (home or Tailscale) first, then `https://wow.wernercd.com`. Realm: home `192.168.8.109` (login 3724, world 8085); outside `wow.wernercd.com:43724` (login 43724, world 48085).
 
 ## Server API it uses
