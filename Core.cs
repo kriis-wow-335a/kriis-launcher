@@ -605,6 +605,15 @@ namespace KriisLauncher
     {
         public static UpdateInfo Latest()
         {
+            // v1.4.1: ask both sources, keep the newest one that carries a checksum (ties prefer the Kriis server)
+            var a = FromServer(); var b = FromGitHub();
+            if (a == null) return b;
+            if (b == null) return a;
+            return b.Ver > a.Ver ? b : a;
+        }
+
+        static UpdateInfo FromServer()
+        {
             try
             {
                 using var w = App.Web();
@@ -615,6 +624,11 @@ namespace KriisLauncher
                 if (info.Sha.Length == 64 && url != "") return info;
             }
             catch (Exception e) { App.Log("update check (server): " + e.Message); }
+            return null;
+        }
+
+        static UpdateInfo FromGitHub()
+        {
             try
             {
                 ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
