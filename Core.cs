@@ -21,7 +21,7 @@ namespace KriisLauncher
     {
         public const string Server = "http://192.168.8.109:7393";
         public const string Realm = "192.168.8.109";
-        public const string Version = "1.0";
+        public const string Version = "1.0.2";
         public static readonly string Dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "KriisLauncher");
         public static readonly string LogDir = Path.Combine(Dir, "logs");
         static readonly object logLock = new object();

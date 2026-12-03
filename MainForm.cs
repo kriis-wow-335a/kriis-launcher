@@ -239,11 +239,17 @@ namespace KriisLauncher
         {
             lvChecks = new ListView { Location = new Point(10, 10), Size = new Size(668, 190), View = View.Details, FullRowSelect = true, HeaderStyle = ColumnHeaderStyle.Nonclickable, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
             lvChecks.Columns.Add("Check", 170); lvChecks.Columns.Add("Status", 70); lvChecks.Columns.Add("Details", 420);
-            var btnRun = Btn("Check again", 10, 206, 110, 30);
-            var btnRealm = Btn("Fix realm list", 126, 206, 120, 30);
-            var btnConn = Btn("Check connection", 252, 206, 140, 30);
-            var btnLnk = Btn("Desktop shortcut", 398, 206, 140, 30);
-            var btnLnkL = Btn("Launcher shortcut", 544, 206, 134, 30);
+            var btnRun = Btn("Check again", 10, 206, 100, 30);
+            var btnRealm = Btn("Fix realm list", 116, 206, 110, 30);
+            var btnConn = Btn("Check connection", 232, 206, 130, 30);
+            // v1.0.1: Chris - "desktop" and "launcher" buttons didn't say what they do
+            var btnLnk = Btn("Game icon on desktop", 368, 206, 152, 30);
+            var btnLnkL = Btn("Launcher icon on desktop", 526, 206, 152, 30);
+            var tip = new ToolTip();
+            tip.SetToolTip(btnLnk, "Puts a 'WoW 3.3.5a (Kriis)' icon on your desktop that starts the game directly (skips this launcher).");
+            tip.SetToolTip(btnLnkL, "Puts a 'Kriis Launcher' icon on your desktop that opens this launcher.");
+            tip.SetToolTip(btnRealm, "Points the game at the Kriis realm (192.168.8.109) in realmlist.wtf.");
+            tip.SetToolTip(btnConn, "Tests the login, world and web servers from this PC.");
 
             var gOpt = new GroupBox { Text = "Options", Location = new Point(10, 242), Size = new Size(250, 196) };
             chkLaa = new CheckBox { Text = "4 GB memory patch for Wow.exe\n(needed with the HD pack)", Location = new Point(12, 22), Size = new Size(230, 40) };
@@ -268,12 +274,12 @@ namespace KriisLauncher
                 var exe = Path.Combine(GamePath, "Wow.exe");
                 if (!File.Exists(exe)) throw new Exception("install the game first");
                 var l = Game.MakeShortcut("WoW 3.3.5a (Kriis)", exe, GamePath, "", "World of Warcraft 3.3.5a - realm Kriis");
-                lblCfg.Text = "Shortcut made: " + Path.GetFileName(l); RunChecks();
+                lblCfg.Text = "Game icon added to the desktop: " + Path.GetFileNameWithoutExtension(l); RunChecks();
             });
             btnLnkL.Click += (s, e) => Guard(() =>
             {
                 var l = Game.MakeShortcut("Kriis Launcher", Application.ExecutablePath, Path.GetDirectoryName(Application.ExecutablePath), "", "Kriis Launcher - install, configure and play WoW 3.3.5a");
-                lblCfg.Text = "Shortcut made: " + Path.GetFileName(l);
+                lblCfg.Text = "Launcher icon added to the desktop: " + Path.GetFileNameWithoutExtension(l);
             });
             btnOpt.Click += async (s, e) => await ApplyOptions();
             btnTw.Click += (s, e) => Guard(() =>
@@ -333,7 +339,9 @@ namespace KriisLauncher
                 tweaks.SetItemChecked(i, all);
             }
             var lnk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "WoW 3.3.5a (Kriis).lnk");
-            AddCheck("Desktop shortcut", File.Exists(lnk) ? true : (bool?)null, File.Exists(lnk) ? "on the desktop" : "none (button below)");
+            AddCheck("Game icon on desktop", File.Exists(lnk) ? true : (bool?)null, File.Exists(lnk) ? "'WoW 3.3.5a (Kriis)' is on the desktop (starts the game)" : "none - use 'Game icon on desktop' below");
+            var lnkL = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Kriis Launcher.lnk");
+            AddCheck("Launcher icon on desktop", File.Exists(lnkL) ? true : (bool?)null, File.Exists(lnkL) ? "'Kriis Launcher' is on the desktop (opens this launcher)" : "none - use 'Launcher icon on desktop' below");
         }
 
         async Task CheckConnection()
@@ -455,48 +463,93 @@ namespace KriisLauncher
         }
 
         // ================= Account =================
+        // v1.0.2 (Chris: "sign in/register have in tabs. arrange so that you can't change password if you haven't registered and
+        // the like"): signed out you only see the Sign in | Register tabs; signed in you only see your account (Characters |
+        // Change password) and Sign out. Change password cannot be reached without a session.
+        Panel pnlOut, pnlIn; TabControl acctOutTabs; TextBox rInvite; Label lblIn, lblReg;
+
+        static Label Hint(string text, int x, int y, int w = 600, int h = 40) => new Label { Text = text, Location = new Point(x, y), Size = new Size(w, h), ForeColor = Color.DimGray };
+
         void BuildAccount(TabPage p)
         {
-            var gIn = new GroupBox { Text = "Sign in", Location = new Point(10, 8), Size = new Size(330, 132) };
-            gIn.Controls.Add(Lbl("Account", 12, 28, 70)); tUser = new TextBox { Location = new Point(90, 25), Size = new Size(226, 26) };
-            gIn.Controls.Add(Lbl("Password", 12, 62, 70)); tPass = new TextBox { Location = new Point(90, 59), Size = new Size(226, 26), UseSystemPasswordChar = true };
-            btnLogin = Btn("Sign in", 90, 92, 100, 30); btnLogout = Btn("Sign out", 196, 92, 100, 30); btnLogout.Enabled = false;
-            gIn.Controls.AddRange(new Control[] { tUser, tPass, btnLogin, btnLogout });
+            // ---- signed out: Sign in | Register ----
+            pnlOut = new Panel { Dock = DockStyle.Fill };
+            acctOutTabs = new TabControl { Location = new Point(8, 8), Size = new Size(672, 380), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom };
+            var tIn = new TabPage("Sign in"); var tReg = new TabPage("Register");
+            acctOutTabs.TabPages.AddRange(new[] { tIn, tReg });
 
-            var gReg = new GroupBox { Text = "New player? Register", Location = new Point(348, 8), Size = new Size(330, 132), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
-            gReg.Controls.Add(Lbl("Account", 12, 28, 70)); rUser = new TextBox { Location = new Point(90, 25), Size = new Size(226, 26) };
-            gReg.Controls.Add(Lbl("Password", 12, 58, 70)); rPass = new TextBox { Location = new Point(90, 55), Size = new Size(108, 26), UseSystemPasswordChar = true };
-            rPass2 = new TextBox { Location = new Point(208, 55), Size = new Size(108, 26), UseSystemPasswordChar = true };
-            var btnReg = Btn("Register", 90, 92, 100, 30);
-            gReg.Controls.AddRange(new Control[] { rUser, rPass, rPass2, btnReg });
+            tIn.Controls.Add(Lbl("Account name", 20, 24, 110)); tUser = new TextBox { Location = new Point(140, 21), Size = new Size(240, 26) };
+            tIn.Controls.Add(Lbl("Password", 20, 60, 110)); tPass = new TextBox { Location = new Point(140, 57), Size = new Size(240, 26), UseSystemPasswordChar = true };
+            btnLogin = Btn("Sign in", 140, 96, 120, 34);
+            lblIn = new Label { Location = new Point(20, 144), Size = new Size(620, 24), Font = new Font(Font, FontStyle.Bold) };
+            var inHint = Hint("Use the same account name and password as in the game (the name, not an email address).\nNo account yet? Open the Register tab.", 20, 176, 620, 44);
+            tIn.Controls.AddRange(new Control[] { tUser, tPass, btnLogin, lblIn, inHint });
 
-            lblAcct = Lbl("Not signed in. Sign in to see your account and characters.", 12, 148, 664, 22);
-            lblAcct.Font = new Font(Font, FontStyle.Bold);
-            lvChars = new ListView { Location = new Point(10, 174), Size = new Size(668, 150), View = View.Details, FullRowSelect = true, Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
-            foreach (var (h, w) in new[] { ("Character", 150), ("Level", 60), ("Race / class", 190), ("Played", 80), ("Status", 160) }) lvChars.Columns.Add(h, w);
+            tReg.Controls.Add(Lbl("Account name", 20, 24, 110)); rUser = new TextBox { Location = new Point(150, 21), Size = new Size(240, 26) };
+            tReg.Controls.Add(Lbl("Password", 20, 60, 110)); rPass = new TextBox { Location = new Point(150, 57), Size = new Size(240, 26), UseSystemPasswordChar = true };
+            tReg.Controls.Add(Lbl("Password again", 20, 96, 120)); rPass2 = new TextBox { Location = new Point(150, 93), Size = new Size(240, 26), UseSystemPasswordChar = true };
+            tReg.Controls.Add(Lbl("Invite code", 20, 132, 120)); rInvite = new TextBox { Location = new Point(150, 129), Size = new Size(240, 26) };
+            var btnReg = Btn("Register", 150, 168, 120, 34);
+            lblReg = new Label { Location = new Point(20, 214), Size = new Size(620, 24), Font = new Font(Font, FontStyle.Bold) };
+            var regHint = Hint("Account name: 3-16 letters or numbers. Password: 6+ characters. The invite code comes from Chris (leave it empty if he didn't give you one).\nAfter registering you can sign in here and log in to the game.", 20, 244, 620, 60);
+            tReg.Controls.AddRange(new Control[] { rUser, rPass, rPass2, rInvite, btnReg, lblReg, regHint });
+            pnlOut.Controls.Add(acctOutTabs);
 
-            var gPw = new GroupBox { Text = "Change password", Location = new Point(10, 330), Size = new Size(668, 64), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
-            tOld = new TextBox { Location = new Point(12, 26), Size = new Size(150, 26), UseSystemPasswordChar = true };
-            tNew = new TextBox { Location = new Point(170, 26), Size = new Size(150, 26), UseSystemPasswordChar = true };
-            tNew2 = new TextBox { Location = new Point(328, 26), Size = new Size(150, 26), UseSystemPasswordChar = true };
-            var btnPw = Btn("Change", 488, 24, 90, 30);
-            var cue = Lbl("current  /  new  /  new again", 584, 30, 80, 30); cue.ForeColor = Color.DimGray; cue.Font = new Font(Font.FontFamily, 7.5F);
-            gPw.Controls.AddRange(new Control[] { tOld, tNew, tNew2, btnPw, cue });
-            var btnDash = Btn("Open the web dashboard", 10, 402, 190, 30);
-            var note = Lbl("Passwords are sent to the Kriis server only and never saved on this PC.", 210, 409, 470, 22); note.ForeColor = Color.DimGray;
-            p.Controls.AddRange(new Control[] { gIn, gReg, lblAcct, lvChars, gPw, btnDash, note });
+            // ---- signed in: account header, Characters | Change password, Sign out ----
+            pnlIn = new Panel { Dock = DockStyle.Fill, Visible = false };
+            lblAcct = Lbl("", 12, 12, 520, 24); lblAcct.Font = new Font(Font.FontFamily, 11F, FontStyle.Bold); lblAcct.ForeColor = Ice;
+            btnLogout = Btn("Sign out", 578, 8, 100, 30); btnLogout.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            var btnRefresh = Btn("Refresh", 472, 8, 100, 30); btnRefresh.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            var inTabs = new TabControl { Location = new Point(8, 44), Size = new Size(672, 340), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom };
+            var tChars = new TabPage("Characters"); var tPw = new TabPage("Change password");
+            inTabs.TabPages.AddRange(new[] { tChars, tPw });
+            lvChars = new ListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true };
+            foreach (var (h, w) in new[] { ("Character", 150), ("Level", 60), ("Race / class", 190), ("Played", 80), ("Status", 150) }) lvChars.Columns.Add(h, w);
+            tChars.Controls.Add(lvChars);
+
+            tPw.Controls.Add(Lbl("Current password", 20, 24, 130)); tOld = new TextBox { Location = new Point(160, 21), Size = new Size(240, 26), UseSystemPasswordChar = true };
+            tPw.Controls.Add(Lbl("New password", 20, 60, 130)); tNew = new TextBox { Location = new Point(160, 57), Size = new Size(240, 26), UseSystemPasswordChar = true };
+            tPw.Controls.Add(Lbl("New password again", 20, 96, 135)); tNew2 = new TextBox { Location = new Point(160, 93), Size = new Size(240, 26), UseSystemPasswordChar = true };
+            var btnPw = Btn("Change password", 160, 132, 150, 34);
+            tPw.Controls.AddRange(new Control[] { tOld, tNew, tNew2, btnPw, Hint("The new password works in the game straight away. 6+ characters.", 20, 180, 600, 24) });
+            pnlIn.Controls.AddRange(new Control[] { lblAcct, btnRefresh, btnLogout, inTabs });
+
+            var btnDash = Btn("Open the web dashboard", 10, 398, 190, 30); btnDash.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
+            var note = Hint("Passwords go to the Kriis server only and are never saved on this PC.", 210, 405, 470, 22); note.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
+            var host = new Panel { Location = new Point(0, 0), Size = new Size(688, 392), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom };
+            host.Controls.AddRange(new Control[] { pnlOut, pnlIn });
+            p.Controls.AddRange(new Control[] { host, btnDash, note });
 
             AcceptButtonFor(tPass, btnLogin);
+            AcceptButtonFor(rInvite, btnReg);
+            AcceptButtonFor(tNew2, btnPw);
             btnLogin.Click += async (s, e) => await SignIn();
             btnLogout.Click += async (s, e) =>
             {
                 try { await Task.Run(() => api.Call("/api/wow/me/logout")); } catch { }
-                api.Session = ""; api.User = ""; api.Gm = -1; lvChars.Items.Clear();
-                lblAcct.Text = "Signed out."; btnLogout.Enabled = false; btnLogin.Enabled = true;
+                ShowSignedOut("Signed out.");
             };
+            btnRefresh.Click += async (s, e) => { try { await LoadInfo(); } catch (Exception ex) { HandleSessionError(ex); } };
             btnReg.Click += async (s, e) => await Register();
             btnPw.Click += async (s, e) => await ChangePassword();
             btnDash.Click += (s, e) => Process.Start(App.Server + "/wow/");
+        }
+
+        void ShowSignedIn() { pnlOut.Visible = false; pnlIn.Visible = true; }
+
+        void ShowSignedOut(string why)
+        {
+            api.Session = ""; api.User = ""; api.Gm = -1;
+            lvChars.Items.Clear(); tOld.Clear(); tNew.Clear(); tNew2.Clear();
+            pnlIn.Visible = false; pnlOut.Visible = true;
+            acctOutTabs.SelectedIndex = 0;
+            lblIn.Text = why;
+        }
+
+        void HandleSessionError(Exception ex)
+        {
+            if (ex is ApiError ae && ae.Code == 401) ShowSignedOut("Your session ended - please sign in again.");
+            else MessageBox.Show(this, ex.Message, "Kriis Launcher");
         }
 
         static void AcceptButtonFor(TextBox t, Button b) => t.KeyDown += (s, e) => { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; b.PerformClick(); } };
@@ -506,18 +559,20 @@ namespace KriisLauncher
         async Task SignIn()
         {
             string u = tUser.Text.Trim(), pw = tPass.Text;
-            if (u == "" || pw == "") { lblAcct.Text = "Type your account name and password."; return; }
-            lblAcct.Text = "Signing in...";
+            if (u == "" || pw == "") { lblIn.Text = "Type your account name and password."; return; }
+            lblIn.Text = "Signing in..."; btnLogin.Enabled = false;
             try
             {
                 var j = await Task.Run(() => api.Call("/api/wow/me/login", new Dictionary<string, object> { ["user"] = u, ["pass"] = pw }));
                 api.Session = App.Str(j, "session"); api.User = App.Str(j, "user"); api.Gm = (int)App.Num(j, "gm");
-                tPass.Clear();
-                btnLogout.Enabled = true;
+                if (api.Session == "") throw new Exception("the server did not start a session");
+                tPass.Clear(); lblIn.Text = "";
+                ShowSignedIn();
                 await LoadInfo();
                 App.Log("signed in as " + api.User);
             }
-            catch (Exception ex) { lblAcct.Text = "Sign-in failed: " + ex.Message; }
+            catch (Exception ex) { lblIn.Text = "Sign-in failed: " + ex.Message; }
+            finally { btnLogin.Enabled = true; }
         }
 
         async Task LoadInfo()
@@ -532,27 +587,32 @@ namespace KriisLauncher
 
         async Task Register()
         {
-            string u = rUser.Text.Trim(), pw = rPass.Text;
-            if (u.Length < 3 || pw.Length < 6) { MessageBox.Show(this, "Pick an account name (3+ letters) and a password (6+ characters).", "Register"); return; }
-            if (pw != rPass2.Text) { MessageBox.Show(this, "The two passwords don't match.", "Register"); return; }
+            string u = rUser.Text.Trim(), pw = rPass.Text, inv = rInvite.Text.Trim();
+            if (!System.Text.RegularExpressions.Regex.IsMatch(u, "^[A-Za-z0-9]{3,16}$")) { lblReg.Text = "Account name: 3-16 letters or numbers, no spaces."; return; }
+            if (pw.Length < 6) { lblReg.Text = "The password needs at least 6 characters."; return; }
+            if (pw != rPass2.Text) { lblReg.Text = "The two passwords don't match."; return; }
+            lblReg.Text = "Registering...";
             try
             {
-                var j = await Task.Run(() => api.Call("/api/wow/register", new Dictionary<string, object> { ["user"] = u, ["pass"] = pw }));
-                rPass.Clear(); rPass2.Clear();
-                MessageBox.Show(this, App.Str(j, "msg") != "" ? App.Str(j, "msg") : "Account " + u + " created. Sign in on the left, or log in to the game.", "Register");
-                tUser.Text = u;
+                var body = new Dictionary<string, object> { ["user"] = u, ["pass"] = pw };
+                if (inv != "") body["invite"] = inv;
+                var j = await Task.Run(() => api.Call("/api/wow/register", body));
+                rPass.Clear(); rPass2.Clear(); rInvite.Clear(); lblReg.Text = "";
+                tUser.Text = u; tPass.Clear();
+                acctOutTabs.SelectedIndex = 0;
+                lblIn.Text = (App.Str(j, "msg") != "" ? App.Str(j, "msg") : "Account " + u + " created.") + " Sign in with your new password.";
+                tPass.Focus();
                 App.Log("registered " + u);
             }
-            catch (ApiError ex) when (ex.Code == 404)
-            {
-                MessageBox.Show(this, "Sign-up from the launcher isn't switched on yet. Ask Chris to make your account.", "Register");
-            }
-            catch (Exception ex) { MessageBox.Show(this, "Couldn't register: " + ex.Message, "Register"); }
+            // 404, or 401 from the admin catch-all (no public register route yet on the server) = sign-up not switched on
+            catch (ApiError ex) when (ex.Code == 404 || (ex.Code == 401 && ex.Message.Contains("GM"))) { lblReg.Text = "Sign-up from the launcher isn't switched on yet - ask Chris to make your account."; }
+            catch (Exception ex) { lblReg.Text = "Couldn't register: " + ex.Message; }
         }
 
         async Task ChangePassword()
         {
-            if (api.Session == "") { MessageBox.Show(this, "Sign in first.", "Change password"); return; }
+            if (api.Session == "") { ShowSignedOut("Sign in first."); return; }   // unreachable from the UI; belt and braces
+            if (tOld.Text == "") { MessageBox.Show(this, "Type your current password.", "Change password"); return; }
             if (tNew.Text.Length < 6 || tNew.Text != tNew2.Text) { MessageBox.Show(this, "The new password needs 6+ characters and both copies must match.", "Change password"); return; }
             string o = tOld.Text, n = tNew.Text;
             try
@@ -561,7 +621,7 @@ namespace KriisLauncher
                 tOld.Clear(); tNew.Clear(); tNew2.Clear();
                 MessageBox.Show(this, App.Str(j, "msg") != "" ? App.Str(j, "msg") : "Password changed.", "Change password");
             }
-            catch (Exception ex) { MessageBox.Show(this, "Couldn't change it: " + ex.Message, "Change password"); }
+            catch (Exception ex) { HandleSessionError(ex is ApiError ae && ae.Code == 401 ? ex : new Exception("Couldn't change it: " + ex.Message)); }
         }
 
         // ================= Links =================
