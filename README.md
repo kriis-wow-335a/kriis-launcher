@@ -19,9 +19,14 @@ A small Windows launcher for **World of Warcraft 3.3.5a (Wrath of the Lich King)
 
 ## Account rules
 
-Account name: 3-16 letters or numbers (never an email). Password: 8-16 characters, at least one letter and one number, no
-spaces, not containing the account name, at least 4 different characters. The 3.3.5a client uppercases passwords and stops at
-16 characters, so case rules would mean nothing. **The server enforces these rules**; the launcher only checks them early.
+Since 1.6.0 the rules come from the server's `/wow/facts.json` (`account_rules`), the same file the server and the website
+read, so all three always agree (built-in defaults only before the first fetch). Today: account name 3-16 letters or digits
+(never an email); password 8-16 characters with a letter and a digit or symbol, no spaces, not the account name, printable
+ASCII only, capitals ignored (the 3.3.5a client upper-cases passwords). Email is required. **The server enforces the rules**;
+the launcher checks them early with a live checklist, and *Create account* stays disabled until every rule passes.
+
+After signing up, a **Check your email** panel appears: the account can log in once the emailed link is opened (24 h).
+*Resend email* asks again; signing in to an unconfirmed account shows the server's message plus a resend link.
 
 ## Rules it follows
 
@@ -35,7 +40,7 @@ spaces, not containing the account name, at least 4 different characters. The 3.
 
 ## Server API it uses
 
-`GET /wow/manifest.json`, `GET /wow/file?g=&p=`, `GET /api/wow/public`, `POST /api/wow/register {user, email, pass, invite}`, `POST /api/wow/reset/request {who}`, `POST /api/wow/reset/confirm {who, code, pass}`,
+`GET /wow/manifest.json`, `GET /wow/file?g=&p=`, `GET /api/wow/public`, `POST /api/wow/register {user, email, pass, invite}` (-> `{msg, verify, sent}`; resend: `{resend: true, user, pass, email?}`; an unconfirmed account gets 403 `{verify: true}` at `/me/login`), `POST /api/wow/reset/request {who}`, `POST /api/wow/reset/confirm {who, code, pass}`,
 `POST /api/wow/me/{login,info,password,logout}` (headers `X-Game-Servers: 1`, `X-Account-Session`), and
 `GET /wow/extras/dxvk-x32-d3d9.dll` (+ `.sha256`). Game files from outside need the header `X-Kriis-Invite`.
 
@@ -60,3 +65,10 @@ KriisLauncher.exe --test <report.txt> [lan|public] [--with-signup]  # rule unit 
 `app.manifest` (asInvoker, DPI aware), `kriis.ico`.
 
 Part of [kriis-wow-335a](https://github.com/kriis-wow-335a), which also mirrors the public 3.3.5a add-ons.
+
+## Non-interactive screen test
+
+`KriisLauncher.exe --shot <folder>` opens the window off-screen with no server start-up (no sign-in, update or game sync),
+walks every tab and account screen with test values typed by code (nothing is submitted), saves one PNG per screen at the
+real display scaling and checks every visible text for clipping. `report.txt` in the folder; exit 0 = all screens fit.
+Run it with `--test` before every release.

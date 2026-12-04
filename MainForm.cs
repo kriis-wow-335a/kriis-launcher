@@ -32,6 +32,8 @@ namespace KriisLauncher
             if (args.Length >= 2 && args[0] == "--test") { Tests.WithSignup = args.Contains("--with-signup"); return Tests.Run(args[1], args.Length >= 3 && !args[2].StartsWith("--") ? args[2] : null); }
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
+            // --shot <folder>: non-interactive screen test - PNG per screen + clipping check (no server start-up, nothing submitted)
+            if (args.Length >= 2 && args[0] == "--shot") return MainForm.Shots(args[1]);
             Application.ThreadException += (s, e) => { App.Log("UI error: " + e.Exception); MessageBox.Show(e.Exception.Message, "Kriis Launcher"); };
             App.Log("=== Kriis Launcher " + App.Version + " started ===");
             Application.Run(new MainForm(args));
@@ -131,6 +133,7 @@ namespace KriisLauncher
 
         public MainForm(string[] args = null)
         {
+            shotMode = args != null && args.Contains("--shot");
             Text = "Kriis Launcher - WoW 3.3.5a";
             AutoScaleMode = AutoScaleMode.None;      // v1.3: scaled explicitly below (Dpi auto-scaling left controls at 96-dpi size)
             ClientSize = new Size(720, 560);
@@ -172,6 +175,7 @@ namespace KriisLauncher
                 if (tabs.SelectedTab == tCfg) RunChecks();
                 if (tabs.SelectedTab == tAdd) LoadAccounts();
             };
+            if (shotMode) return;
             Shown += async (s, e) =>
             {
                 lblRealm.Text = "Finding the Kriis server...";
@@ -185,10 +189,79 @@ namespace KriisLauncher
                 if (await SelfUpdate()) return;          // v1.3: the launcher updates itself first...
                 await AutoUpdateGame();                  // ...then the game files
             };
-            FormClosing += (s, e) => { cts?.Cancel(); SaveSettings(); };
+            FormClosing += (s, e) => { cts?.Cancel(); if (!shotMode) SaveSettings(); };
         }
 
         string GamePath => txtPath.Text.Trim();
+        bool shotMode;
+
+        // ---- --shot: non-interactive screen test ----
+        public static int Shots(string dir)
+        {
+            Directory.CreateDirectory(dir);
+            var o = new List<string> { "Kriis Launcher " + App.Version + " --shot " + DateTime.Now.ToString("s") };
+            int clipped = 0;
+            using (var f = new MainForm(new[] { "--shot" }))
+            {
+                f.StartPosition = FormStartPosition.Manual; f.Location = new Point(-30000, -30000); f.ShowInTaskbar = false;
+                f.Show(); Application.DoEvents();
+                using (var g = f.CreateGraphics()) o.Add($"window {f.Width}x{f.Height}, DPI scale {g.DpiX / 96f:0.00}");
+                void Scene(string name, Action setup)
+                {
+                    setup(); Application.DoEvents(); System.Threading.Thread.Sleep(150); Application.DoEvents();
+                    using (var b = new Bitmap(f.Width, f.Height)) { f.DrawToBitmap(b, new Rectangle(0, 0, f.Width, f.Height)); b.Save(Path.Combine(dir, name + ".png"), System.Drawing.Imaging.ImageFormat.Png); }
+                    var bad = new List<string>(); ClipCheck(f, bad);
+                    clipped += bad.Count;
+                    o.Add((bad.Count == 0 ? "OK   " : "CLIP ") + name + (bad.Count == 0 ? "" : ": " + string.Join(" | ", bad)));
+                }
+                Scene("1-install", () => f.Pick("Install game"));
+                Scene("2-configure", () => f.Pick("Configure"));
+                Scene("3-signin", () => { f.Pick("Account"); f.pnlIn.Visible = false; f.pnlOut.Visible = true; f.Pick("Sign in"); });
+                Scene("4-register-empty", () => { f.Pick("Register"); f.rUser.Text = f.rEmail.Text = f.rPass.Text = f.rPass2.Text = ""; });
+                Scene("5-register-typing", () => { f.rUser.Text = "testname"; f.rPass.Text = "frost9wyrm"; f.rPass2.Text = "frost9wyr"; });
+                Scene("6-register-ready", () => { f.rEmail.Text = "test@example.com"; f.rPass2.Text = "frost9wyrm"; });
+                o.Add("     Create account enabled when every rule passes: " + f.btnReg.Enabled);
+                if (!f.btnReg.Enabled) clipped++;
+                Scene("7-check-email", () => { f.lblCheckMsg.Text = "Account testname created - check your email to confirm it."; f.lblCheckHint.Text = Rules.VerifyHint; f.pnlCheck.Visible = true; f.pnlCheck.BringToFront(); });
+                Scene("8-reset", () => { f.pnlCheck.Visible = false; f.Pick("Reset password"); });
+                Scene("9-signed-in", () => { f.pnlOut.Visible = false; f.pnlIn.Visible = true; f.Pick("Characters"); });
+                Scene("10-change-password", () => f.Pick("Change password"));
+                Scene("11-addons", () => f.Pick("Add-ons"));
+                Scene("12-links", () => f.Pick("Links"));
+                foreach (var t in new[] { f.rPass, f.rPass2 }) t.Clear();
+                f.Hide();
+            }
+            o.Add(clipped == 0 ? "result: all screens fit" : "result: " + clipped + " problem(s)");
+            File.WriteAllLines(Path.Combine(dir, "report.txt"), o);
+            return clipped == 0 ? 0 : 1;
+        }
+
+        void Pick(string tabText)
+        {
+            TabPage Find(Control c) { foreach (Control k in c.Controls) { if (k is TabPage tp && tp.Text == tabText) return tp; var r = Find(k); if (r != null) return r; } return null; }
+            var page = Find(this) ?? throw new Exception("no tab " + tabText);
+            ((TabControl)page.Parent).SelectedTab = page;
+        }
+
+        // visible text past its parent's right edge, or wrapped text taller than its box
+        static void ClipCheck(Control root, List<string> bad)
+        {
+            foreach (Control c in root.Controls)
+            {
+                if (!c.Visible) continue;
+                if ((c is Label || c is CheckBox) && !string.IsNullOrEmpty(c.Text) && c.Parent != null)
+                {
+                    string id = "\"" + (c.Text.Length > 40 ? c.Text.Substring(0, 40) + "..." : c.Text).Replace("\n", " ") + "\"";
+                    if (c.Right > c.Parent.ClientSize.Width + 1) bad.Add($"{id} ends at {c.Right}, parent is {c.Parent.ClientSize.Width} wide");
+                    else if (c is Label l && !l.AutoSize)
+                    {
+                        var need = TextRenderer.MeasureText(l.Text, l.Font, new Size(l.Width, int.MaxValue), TextFormatFlags.WordBreak);
+                        if (need.Height > l.Height + 2) bad.Add($"{id} needs {need.Height}px, box is {l.Height}");
+                    }
+                }
+                ClipCheck(c, bad);
+            }
+        }
         void SaveSettings() { settings.path = GamePath; settings.hd = chkHD.Checked; settings.invite = txtInvite.Text.Trim(); App.Invite = settings.invite; settings.auto = chkAuto.Checked; settings.Save(); }
         static string TV(string v) => v == "{realm}" ? App.Realm : v;
 
@@ -558,7 +631,8 @@ namespace KriisLauncher
         // the like"): signed out you only see the Sign in | Register tabs; signed in you only see your account (Characters |
         // Change password) and Sign out. Change password cannot be reached without a session.
         Panel pnlOut, pnlIn; TabControl acctOutTabs; TabPage tReset; TextBox rInvite, rEmail, xWho, xCode, xPass, xPass2;
-        Label lblIn, lblReg, lblRule, lblReset;
+        Label lblIn, lblReg, lblRule, lblReset, lblNameHint, lblEmailHint, lblRegSide, lblCheckMsg, lblCheckHint, lblResend;
+        Panel pnlCheck; Button btnReg; LinkLabel lnkResendIn;
 
         static Label Hint(string text, int x, int y, int w = 600, int h = 40) => new Label { Text = text, Location = new Point(x, y), Size = new Size(w, h), ForeColor = Color.DimGray };
 
@@ -577,25 +651,51 @@ namespace KriisLauncher
             btnLogin = Btn("Sign in", 140, 96, 120, 34);
             var lnkForgot = new LinkLabel { Text = "Forgot your password?", Location = new Point(270, 104), AutoSize = true, LinkColor = Ice };
             lblIn = new Label { Location = new Point(20, 144), Size = new Size(620, 24), Font = new Font(Font, FontStyle.Bold) };
-            var inHint = Hint("Use your ACCOUNT NAME (the one you log in to the game with), not your email address.\nNo account yet? Open the Register tab.", 20, 176, 620, 44);
-            chkSave = new CheckBox { Text = "Save my sign-in on this PC (encrypted for your Windows account)", Location = new Point(390, 59), AutoSize = true, Checked = settings.saveLogin };
+            var inHint = Hint("Use your ACCOUNT NAME (the one you log in to the game with), not your email address.\nNo account yet? Open the Register tab.", 20, 196, 620, 44);
+            // v1.6: an unconfirmed sign-up gets 403 {verify:true} from /me/login - offer to resend the link
+            lnkResendIn = new LinkLabel { Text = "Resend the confirmation email", Location = new Point(20, 170), AutoSize = true, LinkColor = Ice, Visible = false };
+            lnkResendIn.LinkClicked += async (s, e) => { lblIn.Text = "Sending..."; lblIn.Text = await Resend(tUser.Text.Trim(), tPass.Text, null); };
+            tIn.Controls.Add(lnkResendIn);
+            chkSave = new CheckBox { Text = "Save my sign-in on this PC", Location = new Point(390, 59), AutoSize = true, Checked = settings.saveLogin };
             chkSave.CheckedChanged += (s, e) => { if (!chkSave.Checked) ForgetLogin("Saved sign-in removed from this PC."); else { settings.saveLogin = true; settings.Save(); } };
             if (settings.saveLogin && settings.savedUser != "") { tUser.Text = settings.savedUser; tPass.Text = Secret.Unprotect(settings.savedPass); }
             tIn.Controls.AddRange(new Control[] { tUser, tPass, btnLogin, lnkForgot, lblIn, inHint, chkSave });
 
+            // v1.6 (Chris 2026-12-03, OKPC's /innovate: "make the account creation process consistent ... including the launcher"):
+            // same fields, order, rules and wording as the site; rules from facts.json account_rules; a live checklist under Password;
+            // Create stays disabled until every rule passes; afterwards a "Check your email" panel with Resend.
             tReg.Controls.Add(Lbl("Account name", 20, 20, 120)); rUser = new TextBox { Location = new Point(150, 17), Size = new Size(240, 26) };
             tReg.Controls.Add(Lbl("Email", 20, 52, 120)); rEmail = new TextBox { Location = new Point(150, 49), Size = new Size(240, 26) };
             tReg.Controls.Add(Lbl("Password", 20, 84, 120)); rPass = new TextBox { Location = new Point(150, 81), Size = new Size(240, 26), UseSystemPasswordChar = true };
-            tReg.Controls.Add(Lbl("Password again", 20, 116, 120)); rPass2 = new TextBox { Location = new Point(150, 113), Size = new Size(240, 26), UseSystemPasswordChar = true };
-            tReg.Controls.Add(Lbl("Invite code", 20, 148, 120)); rInvite = new TextBox { Location = new Point(150, 145), Size = new Size(240, 26) };
-            var btnReg = Btn("Register", 150, 180, 120, 34);
-            lblRule = new Label { Location = new Point(404, 84), Size = new Size(250, 56), ForeColor = Color.DimGray };
-            lblReg = new Label { Location = new Point(20, 222), Size = new Size(630, 24), Font = new Font(Font, FontStyle.Bold) };
-            var regHint = Hint(Policy.Summary + "\nYour email is only for password resets - it is never your log-in name and is never shown to other players. " +
-                "The invite code comes from Chris (only needed outside the home network).", 20, 250, 630, 76);
-            tReg.Controls.AddRange(new Control[] { rUser, rEmail, rPass, rPass2, rInvite, btnReg, lblRule, lblReg, regHint });
-            EventHandler live = (s, e) => lblRule.Text = Policy.Live(rUser.Text, rPass.Text, rPass2.Text);
-            rUser.TextChanged += live; rPass.TextChanged += live; rPass2.TextChanged += live;
+            lblRule = new Label { Location = new Point(150, 110), Size = new Size(240, 120), ForeColor = Color.DimGray };
+            tReg.Controls.Add(Lbl("Password again", 20, 235, 120)); rPass2 = new TextBox { Location = new Point(150, 232), Size = new Size(240, 26), UseSystemPasswordChar = true };
+            tReg.Controls.Add(Lbl("Invite code", 20, 267, 120)); rInvite = new TextBox { Location = new Point(150, 264), Size = new Size(240, 26) };
+            btnReg = Btn("Create account", 150, 298, 140, 34); btnReg.Enabled = false;
+            lblReg = new Label { Location = new Point(298, 300), Size = new Size(360, 44), Font = new Font(Font, FontStyle.Bold) };
+            lblNameHint = Hint("", 400, 20, 255, 22); lblEmailHint = Hint("", 400, 46, 255, 34);
+            lblRegSide = Hint("", 400, 110, 255, 150);
+            tReg.Controls.AddRange(new Control[] { rUser, rEmail, rPass, lblRule, rPass2, rInvite, btnReg, lblReg, lblNameHint, lblEmailHint, lblRegSide });
+            EventHandler live = (s, e) => UpdateRegister();
+            rUser.TextChanged += live; rEmail.TextChanged += live; rPass.TextChanged += live; rPass2.TextChanged += live;
+            tReg.Enter += live;
+
+            // after a successful sign-up: "Check your email" (the account stays disabled until the emailed link is opened)
+            pnlCheck = new Panel { Dock = DockStyle.Fill, Visible = false, BackColor = SystemColors.Window };
+            var chkTitle = new Label { Text = "Check your email", Location = new Point(20, 20), AutoSize = true, Font = new Font(Font.FontFamily, 13F, FontStyle.Bold), ForeColor = Ice };
+            lblCheckMsg = new Label { Location = new Point(20, 58), Size = new Size(620, 64), Font = new Font(Font, FontStyle.Bold) };
+            lblCheckHint = Hint("", 20, 126, 620, 60);
+            var btnResend = Btn("Resend email", 20, 194, 130, 34);
+            var btnBack = Btn("Back to sign in", 160, 194, 140, 34);
+            lblResend = new Label { Location = new Point(20, 238), Size = new Size(620, 44) };
+            pnlCheck.Controls.AddRange(new Control[] { chkTitle, lblCheckMsg, lblCheckHint, btnResend, btnBack, lblResend,
+                Hint("Nothing arriving? Check spam, then press Resend. Wrong address? Go back and sign up again with the right one, or ask Chris.", 20, 290, 620, 40) });
+            tReg.Controls.Add(pnlCheck); pnlCheck.BringToFront();
+            btnResend.Click += async (s, e) => { lblResend.Text = "Sending..."; lblResend.Text = await Resend(rUser.Text.Trim(), rPass.Text, rEmail.Text.Trim()); };
+            btnBack.Click += (s, e) =>
+            {
+                tUser.Text = rUser.Text.Trim(); rPass.Clear(); rPass2.Clear(); lblResend.Text = ""; pnlCheck.Visible = false;
+                acctOutTabs.SelectedIndex = 0; lblIn.Text = "Open the link in the email, then sign in."; tPass.Focus();
+            };
 
             // Reset password: step 1 = send a code to the account's email; step 2 = code + new password
             tReset.Controls.Add(Hint("Step 1 - we email a reset code to the address saved on your account.", 20, 14, 620, 22));
@@ -631,11 +731,11 @@ namespace KriisLauncher
             tPw.Controls.Add(Lbl("New password", 20, 60, 130)); tNew = new TextBox { Location = new Point(160, 57), Size = new Size(240, 26), UseSystemPasswordChar = true };
             tPw.Controls.Add(Lbl("New password again", 20, 96, 135)); tNew2 = new TextBox { Location = new Point(160, 93), Size = new Size(240, 26), UseSystemPasswordChar = true };
             var btnPw = Btn("Change password", 160, 132, 150, 34);
-            tPw.Controls.AddRange(new Control[] { tOld, tNew, tNew2, btnPw, Hint("8-16 characters, a letter and a number, no spaces, not your account name. Works in the game straight away.", 20, 180, 620, 24) });
+            tPw.Controls.AddRange(new Control[] { tOld, tNew, tNew2, btnPw, Hint("Password: " + Rules.PasswordHint + ". Works in the game straight away.", 20, 180, 620, 44) });
             pnlIn.Controls.AddRange(new Control[] { lblAcct, btnRefresh, btnLogout, inTabs });
 
             var btnDash = Btn("Open the web dashboard", 10, 398, 190, 30); btnDash.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
-            var note = Hint("Your password is only kept if you tick \"Save my sign-in\" - then encrypted for your Windows account.", 210, 405, 470, 22); note.AutoSize = true; note.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
+            var note = Hint("Passwords are kept only if you tick \"Save my sign-in\" (encrypted).", 210, 405, 470, 22); note.AutoSize = true; note.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
             var host = new Panel { Location = new Point(0, 0), Size = new Size(688, 392), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom };
             host.Controls.AddRange(new Control[] { pnlOut, pnlIn });
             p.Controls.AddRange(new Control[] { host, btnDash, note });
@@ -709,7 +809,7 @@ namespace KriisLauncher
         {
             string u = tUser.Text.Trim(), pw = tPass.Text;
             if (u == "" || pw == "") { lblIn.Text = "Type your account name and password."; return; }
-            lblIn.Text = "Signing in..."; btnLogin.Enabled = false;
+            lblIn.Text = "Signing in..."; btnLogin.Enabled = false; lnkResendIn.Visible = false;
             try
             {
                 var j = await Task.Run(() => api.Call("/api/wow/me/login", new Dictionary<string, object> { ["user"] = u, ["pass"] = pw }));
@@ -722,6 +822,7 @@ namespace KriisLauncher
                 await LoadInfo();
                 App.Log("signed in as " + api.User);
             }
+            catch (ApiError ex) when (ex.Code == 403 && ex.Verify) { lblIn.Text = ex.Message; lnkResendIn.Visible = true; }
             catch (Exception ex) { lblIn.Text = "Sign-in failed: " + ex.Message; }
             finally { btnLogin.Enabled = true; }
         }
@@ -738,29 +839,70 @@ namespace KriisLauncher
                            (email != "" ? "  -  reset email " + email : "  -  no reset email on file");
         }
 
+        // v1.6: rule text from facts.json; Create only when every rule passes and both passwords match
+        void UpdateRegister()
+        {
+            lblNameHint.Text = Rules.NameHint;
+            lblEmailHint.Text = "Only for the confirm link and password resets - never shown to players.";
+            lblRegSide.Text = Rules.VerifyHint + "\n\nThe invite code comes from Chris (only needed outside the home network).";
+            lblRule.Text = Policy.Live(rUser.Text.Trim(), rPass.Text, rPass2.Text);
+            btnReg.Enabled = Policy.AllOk(rUser.Text.Trim(), rEmail.Text.Trim(), rPass.Text, rPass2.Text);
+            if (lblReg.Text != "Creating...") lblReg.Text = rUser.Text.Trim() != "" && Policy.Name(rUser.Text.Trim()) != null ? Policy.Name(rUser.Text.Trim())
+                : rEmail.Text.Trim() != "" && Policy.Email(rEmail.Text) != null ? Policy.Email(rEmail.Text) : "";
+        }
+
         async Task Register()
         {
-            // v1.2: the same rules are enforced by the server (these checks only save a round trip)
+            // the server enforces the same rules (this only saves a round trip); the password is never logged or saved
             string u = rUser.Text.Trim(), em = rEmail.Text.Trim(), pw = rPass.Text, inv = rInvite.Text.Trim();
-            var bad = Policy.Name(u) ?? Policy.Email(em, u) ?? Policy.Password(u, pw) ?? (pw != rPass2.Text ? "The two passwords don't match." : null);
+            var bad = Policy.Name(u) ?? Policy.Email(em) ?? Policy.Password(u, pw) ?? (pw != rPass2.Text ? "The two passwords don't match." : null);
             if (bad != null) { lblReg.Text = bad; return; }
-            lblReg.Text = "Registering...";
+            lblReg.Text = "Creating..."; btnReg.Enabled = false;
             try
             {
                 var body = new Dictionary<string, object> { ["user"] = u, ["email"] = em, ["pass"] = pw };
                 if (inv != "") body["invite"] = inv;
                 var j = await Task.Run(() => api.Call("/api/wow/register", body));
-                rPass.Clear(); rPass2.Clear(); lblReg.Text = "";
+                lblReg.Text = "";
                 if (inv != "") { txtInvite.Text = inv; SaveSettings(); }   // v1.1: the same code unlocks game files from outside
                 tUser.Text = u; tPass.Clear();
-                acctOutTabs.SelectedIndex = 0;
-                lblIn.Text = (App.Str(j, "msg") != "" ? App.Str(j, "msg") : "Account " + u + " created.") + " Sign in with your new password.";
-                tPass.Focus();
-                App.Log("registered " + u);
+                App.Log("registered " + u + (j.TryGetValue("verify", out var v) && v is bool vb && vb ? " (waiting for email confirmation)" : ""));
+                if (j.TryGetValue("verify", out var vv) && vv is bool need && need)
+                {
+                    // the password stays only in the (hidden) box so Resend can prove who is asking; Back clears it
+                    lblCheckMsg.Text = App.Str(j, "msg") != "" ? App.Str(j, "msg") : "Account " + u + " created - check your email to confirm it.";
+                    if (j.TryGetValue("sent", out var sv) && sv is bool sent && !sent) lblCheckMsg.Text += "\nThe email could not be sent just now - press Resend in a minute.";
+                    lblCheckHint.Text = Rules.VerifyHint;
+                    lblResend.Text = ""; pnlCheck.Visible = true; pnlCheck.BringToFront();
+                }
+                else
+                {
+                    rPass.Clear(); rPass2.Clear();
+                    acctOutTabs.SelectedIndex = 0;
+                    lblIn.Text = (App.Str(j, "msg") != "" ? App.Str(j, "msg") : "Account " + u + " created.") + " Sign in with your new password.";
+                    tPass.Focus();
+                }
             }
             // 404, or 401 from the admin catch-all (no public register route yet on the server) = sign-up not switched on
             catch (ApiError ex) when (ex.NotLive) { lblReg.Text = "Sign-up from the launcher isn't switched on yet - ask Chris to make your account."; }
-            catch (Exception ex) { lblReg.Text = "Couldn't register: " + ex.Message; }
+            catch (ApiError ex) when (ex.Code == 429) { lblReg.Text = "Too many sign-ups from this address - try again in an hour."; }
+            catch (Exception ex) { lblReg.Text = ex.Message; }
+            finally { if (!pnlCheck.Visible) UpdateRegister(); }
+        }
+
+        // v1.6: POST /api/wow/register {resend:true,user,pass,email?} -> {msg}; returns the text to show
+        async Task<string> Resend(string u, string pw, string em)
+        {
+            if (u == "" || pw == "") return "Type your account name and password first.";
+            try
+            {
+                var body = new Dictionary<string, object> { ["resend"] = true, ["user"] = u, ["pass"] = pw };
+                if (!string.IsNullOrEmpty(em)) body["email"] = em;
+                var j = await Task.Run(() => api.Call("/api/wow/register", body));
+                return App.Str(j, "msg") != "" ? App.Str(j, "msg") : "Sent - check your email (and spam).";
+            }
+            catch (ApiError ex) when (ex.Code == 429) { return "Resent too often - try again later."; }
+            catch (Exception ex) { return "Couldn't resend: " + ex.Message; }
         }
 
         // ---- password reset (v1.2). The server answers step 1 the same way whether or not the account exists. ----

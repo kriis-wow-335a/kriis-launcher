@@ -205,6 +205,8 @@ namespace KriisLauncher
             if (ds != "" && !System.Text.RegularExpressions.Regex.IsMatch(ds, "^[0-9a-f]{64}$")) return "bad dxvk sha256";
             LanHost = lh; PublicHost = ph; LanRealmlist = lr; PublicRealmlist = pr;
             LanLogin = (int)ll; PublicLogin = (int)pl; LanWorld = (int)lw; PublicWorld = (int)pw; LanWeb = (int)lweb; DxvkSha = ds; Source = source;
+            // v1.6: account rules travel in the same file (optional block, validated on its own; a bad block keeps the old rules)
+            if (d.TryGetValue("account_rules", out var ar) && ar is Dictionary<string, object> rd) { var re = Rules.Apply(rd, source); if (re != null) App.Log("facts.json " + re); }
             return null;
         }
 
@@ -666,16 +668,17 @@ namespace KriisLauncher
             }
             catch (WebException e) when (e.Response is HttpWebResponse r)
             {
-                string msg = "HTTP " + (int)r.StatusCode;
+                string msg = "HTTP " + (int)r.StatusCode; bool verify = false;
                 try
                 {
                     using var sr = new StreamReader(r.GetResponseStream());
                     var d = App.ParseObj(sr.ReadToEnd());
                     msg = App.Str(d, "error") != "" ? App.Str(d, "error") : App.Str(d, "msg") != "" ? App.Str(d, "msg") : msg;
+                    verify = d != null && d.TryGetValue("verify", out var vf) && vf is bool vb && vb;
                 }
                 catch { }
                 if (r.StatusCode == HttpStatusCode.Unauthorized && !path.EndsWith("/login")) { Session = ""; User = ""; Gm = -1; }
-                throw new ApiError(msg, (int)r.StatusCode);
+                throw new ApiError(msg, (int)r.StatusCode, verify);
             }
         }
 
@@ -769,51 +772,118 @@ namespace KriisLauncher
 
     class ApiError : Exception
     {
-        public int Code; public ApiError(string m, int c) : base(m) { Code = c; }
+        public int Code; public bool Verify; public ApiError(string m, int c, bool verify = false) : base(m) { Code = c; Verify = verify; }
         // 404, or 401 from the server's GM-only catch-all = that endpoint doesn't exist yet
         public bool NotLive => Code == 404 || (Code == 401 && Message.Contains("GM"));
     }
 
-    // v1.2 account rules (Chris 2026-12-02: "reasonable minimum password requirements and email/account name separation").
-    // The 3.3.5a client uppercases the password before logging in and accepts at most 16 characters, so case rules would be
-    // meaningless and anything longer than 16 could never be typed in the game.
+    // v1.6 account rules (Chris 2026-12-03 in OKPC's /innovate: "make the account creation process consistent. account name, email,
+    // password (with complexity), verify email, etc. Make all the spots consistent including the launcher."). The numbers come from
+    // facts.json "account_rules" - the same file the server (wowctl.py) and the site read - so the three never disagree. The checks
+    // mirror wowctl.py password_problems()/check_name()/check_email(): letter = [A-Za-z], digit-or-symbol = anything else,
+    // printable ASCII only (the 3.3.5a client can't type more), case ignored (the client upper-cases before hashing). The defaults
+    // below only cover a first run before facts.json has been fetched.
+    static class Rules
+    {
+        public static int NameMin = 3, NameMax = 16, PwMin = 8, PwMax = 16, EmailMax = 254, VerifyHours = 24;
+        public static string NamePattern = "^[A-Za-z0-9]+$";
+        public static bool NeedLetter = true, NeedDigitOrSymbol = true, NoSpaces = true, NotName = true, EmailRequired = true;
+        public static string NameHint = "3-16 letters or digits";
+        public static string PasswordHint = "8-16 characters with a letter and a digit or symbol; no spaces; not your account name (capitals don't count - the game ignores case)";
+        public static string VerifyHint = "We email a link to confirm your address. Your account can log in once you click it (valid 24 hours).";
+        public static string Source = "built-in";
+
+        static bool B(Dictionary<string, object> d, string k, bool def) => !d.TryGetValue(k, out var v) ? def : v is bool b ? b : throw new Exception(k + " is not true/false");
+        static int N(Dictionary<string, object> d, string k, int def, int lo, int hi)
+        {
+            if (!d.TryGetValue(k, out var v)) return def;
+            var n = Convert.ToInt64(v); if (n < lo || n > hi) throw new Exception(k + " out of range"); return (int)n;
+        }
+        static string S(Dictionary<string, object> d, string k, string def, int max)
+        {
+            if (!d.TryGetValue(k, out var v)) return def;
+            var t = Convert.ToString(v) ?? ""; if (t.Length == 0 || t.Length > max) throw new Exception(k + " empty or too long"); return t;
+        }
+
+        // all-or-nothing, like Facts.Apply; a missing key keeps its default (the server does the same with _RULE_DEFAULTS)
+        public static string Apply(Dictionary<string, object> d, string source)
+        {
+            if (d == null) return "no account_rules";
+            try
+            {
+                int nmin = N(d, "name_min", 3, 1, 32), nmax = N(d, "name_max", 16, 1, 32), pmin = N(d, "password_min", 8, 1, 16), pmax = N(d, "password_max", 16, 1, 16);
+                int emax = N(d, "email_max", 254, 6, 320), vh = N(d, "verify_hours", 24, 1, 720);
+                if (nmin > nmax || pmin > pmax) return "account_rules: min above max";
+                string pat = S(d, "name_pattern", "^[A-Za-z0-9]+$", 100);
+                System.Text.RegularExpressions.Regex.IsMatch("x", pat);   // throws on a bad pattern
+                bool l = B(d, "password_needs_letter", true), ds = B(d, "password_needs_digit_or_symbol", true), sp = B(d, "password_no_spaces", true),
+                     nn = B(d, "password_not_name", true), er = B(d, "email_required_signup", true);
+                string nh = S(d, "name_hint", NameHint, 300), ph = S(d, "password_hint", PasswordHint, 400), vhint = S(d, "verify_hint", VerifyHint, 400);
+                NameMin = nmin; NameMax = nmax; PwMin = pmin; PwMax = pmax; EmailMax = emax; VerifyHours = vh; NamePattern = pat;
+                NeedLetter = l; NeedDigitOrSymbol = ds; NoSpaces = sp; NotName = nn; EmailRequired = er;
+                NameHint = nh; PasswordHint = ph; VerifyHint = vhint; Source = source;
+                return null;
+            }
+            catch (Exception e) { return "account_rules: " + e.Message; }
+        }
+    }
+
     static class Policy
     {
-        public const string Summary = "Account name: 3-16 letters or numbers. Password: 8-16 characters with at least one letter and one number, " +
-                                      "no spaces, and not containing your account name (the game ignores upper/lower case and stops at 16 characters).";
+        static readonly System.Text.RegularExpressions.Regex EmailOk = new System.Text.RegularExpressions.Regex(
+            @"^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(\.[A-Za-z0-9-]{1,63})*\.[A-Za-z]{2,24}$");   // = wowctl.py EMAIL_OK
 
-        public static string Name(string u) =>
-            System.Text.RegularExpressions.Regex.IsMatch(u ?? "", "^[A-Za-z0-9]{3,16}$") ? null : "Account name: 3-16 letters or numbers, no spaces.";
+        static bool IsLetter(char ch) => (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z');
+
+        public static string Summary => "Account name: " + Rules.NameHint + ".\nPassword: " + Rules.PasswordHint + ".";
+
+        public static string Name(string u)
+        {
+            u ??= "";
+            bool ok = u.Length >= Rules.NameMin && u.Length <= Rules.NameMax && System.Text.RegularExpressions.Regex.IsMatch(u, Rules.NamePattern);
+            return ok ? null : "Account name: " + Rules.NameHint + ".";
+        }
+
+        // one row per rule, in the order the checklist shows them
+        public static List<(string label, bool ok)> Checks(string user, string pw)
+        {
+            pw ??= ""; user ??= "";
+            var c = new List<(string label, bool ok)>();
+            if (Rules.NeedLetter) c.Add(("a letter", pw.Any(IsLetter)));
+            if (Rules.NeedDigitOrSymbol) c.Add(("a digit or symbol", pw.Any(ch => !IsLetter(ch))));
+            c.Add(($"{Rules.PwMin}-{Rules.PwMax} characters", pw.Length >= Rules.PwMin && pw.Length <= Rules.PwMax));
+            // the server also refuses anything outside printable ASCII, so that is part of the same line
+            c.Add((Rules.NoSpaces ? "no spaces" : "keyboard characters only", pw.Length > 0 && pw.All(ch => (ch > ' ' && ch <= '~') || (!Rules.NoSpaces && ch == ' '))));
+            if (Rules.NotName) c.Add(("not your account name", pw.Length > 0 && (user.Length < 3 || pw.IndexOf(user, StringComparison.OrdinalIgnoreCase) < 0)));
+            return c;
+        }
 
         public static string Password(string user, string pw)
         {
-            pw ??= "";
-            if (pw.Length < 8) return "The password needs at least 8 characters.";
-            if (pw.Length > 16) return "The password can't be longer than 16 characters (the game cuts it off).";
-            if (pw.Any(char.IsWhiteSpace)) return "No spaces in the password.";
-            if (!pw.Any(char.IsLetter) || !pw.Any(char.IsDigit)) return "Use at least one letter and one number.";
-            if (!string.IsNullOrEmpty(user) && user.Length >= 3 && pw.IndexOf(user, StringComparison.OrdinalIgnoreCase) >= 0) return "The password can't contain your account name.";
-            if (pw.Distinct().Count() < 4) return "Too simple - use at least 4 different characters.";
-            return null;
+            var bad = Checks(user, pw).Where(c => !c.ok).Select(c => c.label).ToList();
+            return bad.Count == 0 ? null : "Password needs: " + string.Join(", ", bad) + ".";
         }
 
-        public static string Email(string email, string user)
+        public static string Email(string email)
         {
             email = (email ?? "").Trim();
-            if (!System.Text.RegularExpressions.Regex.IsMatch(email, @"^[^@\s]+@[^@\s]+\.[^@\s]{2,}$")) return "Type a real email address (used only for password resets).";
-            // separation: the log-in name can't contain '@' (Name rule), and the email is never accepted where the name goes
-            if (email.Equals(user ?? "", StringComparison.OrdinalIgnoreCase)) return "The email must be different from the account name.";
+            if (email == "") return Rules.EmailRequired ? "An email address is needed - we send a link to confirm it." : null;
+            if (email.Length > Rules.EmailMax || !EmailOk.IsMatch(email)) return "That doesn't look like an email address.";
             return null;
         }
 
+        // the live checklist under Password: one line per rule, the case note, then the match line
         public static string Live(string user, string pw, string pw2)
         {
-            string M(bool ok) => ok ? "[OK] " : "[  ] ";
-            pw ??= ""; pw2 ??= "";
-            return M(pw.Length >= 8 && pw.Length <= 16) + "8-16 characters\n" +
-                   M(pw.Any(char.IsLetter) && pw.Any(char.IsDigit)) + "a letter and a number\n" +
-                   M(pw.Length > 0 && (user ?? "").Length >= 3 && pw.IndexOf(user, StringComparison.OrdinalIgnoreCase) < 0 && !pw.Any(char.IsWhiteSpace)) + "no spaces, not your account name\n" +
-                   M(pw.Length > 0 && pw == pw2) + "both copies match";
+            string M(bool ok) => ok ? "✔  " : "✘  ";
+            var sb = new StringBuilder();
+            foreach (var (label, ok) in Checks(user, pw)) sb.Append(M(ok)).Append(label).Append('\n');
+            sb.Append("      capitals don't count\n");
+            sb.Append(M(!string.IsNullOrEmpty(pw) && pw == pw2)).Append("both passwords match");
+            return sb.ToString();
         }
+
+        public static bool AllOk(string user, string email, string pw, string pw2) =>
+            Name(user) == null && Email(email) == null && Password(user, pw) == null && !string.IsNullOrEmpty(pw) && pw == pw2;
     }
 }

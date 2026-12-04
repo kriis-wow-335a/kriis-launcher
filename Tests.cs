@@ -66,10 +66,14 @@ namespace KriisLauncher
             Check("pw no letter", Policy.Password("kriis", "12345678") != null);
             Check("pw space", Policy.Password("kriis", "frost 9wyrm") != null);
             Check("pw contains name", Policy.Password("kriis", "KRIIS2026x") != null);
-            Check("pw too simple", Policy.Password("kriis", "aaaa1111") != null);
-            Check("email ok", Policy.Email("player@example.com", "kriis") == null);
-            Check("email bad", Policy.Email("player", "kriis") != null);
-            Check("email no tld", Policy.Email("player@host", "kriis") != null);
+            Check("pw symbol counts as digit-or-symbol", Policy.Password("kriis", "frost!wyrm") == null);
+            Check("pw non-keyboard char rejected", Policy.Password("kriis", "frost9wyrm\u00e9") != null);
+            Check("pw message names the rule", (Policy.Password("kriis", "frostwyrmx") ?? "").Contains("a digit or symbol"));
+            Check("checklist has the 5 rules + case note + match", Policy.Live("kriis", "frost9wyrm", "frost9wyrm").Split('\n').Length == 7);
+            Check("create needs every rule and a match", Policy.AllOk("Kriis", "p@example.com", "frost9wyrm", "frost9wyrm") && !Policy.AllOk("Kriis", "p@example.com", "frost9wyrm", "frost9wyrX") && !Policy.AllOk("Kriis", "", "frost9wyrm", "frost9wyrm"));
+            Check("email ok", Policy.Email("player@example.com") == null);
+            Check("email bad", Policy.Email("player") != null);
+            Check("email no tld", Policy.Email("player@host") != null);
             // v1.4 saved sign-in: DPAPI round trip, never stored as plain text, tampered blob reads back as nothing
             var blob = Secret.Protect("frost9wyrm");
             Check("saved password round-trips", Secret.Unprotect(blob) == "frost9wyrm");
@@ -92,6 +96,15 @@ namespace KriisLauncher
             var badWeb = F(); badWeb["lan_web_port"] = 0L;
             Check("facts: bad lan_web_port rejected", Facts.Apply(badWeb, "test") != null && Facts.LanWeb == 8080);
             Check("facts: file without lan_web_port keeps the last value", Facts.Apply(F(), "test") == null && Facts.LanWeb == 8080);
+            // v1.6 account_rules from facts.json: numbers and flags apply, a bad block changes nothing, then restore defaults
+            var rk = new Dictionary<string, object> { ["name_min"] = 4L, ["password_min"] = 10L, ["password_needs_digit_or_symbol"] = false, ["password_hint"] = "test hint" };
+            Check("rules: facts block applies", Rules.Apply(rk, "test") == null && Rules.PwMin == 10 && Rules.NameMin == 4 && !Rules.NeedDigitOrSymbol && Rules.PasswordHint == "test hint");
+            Check("rules: numbers drive the checks", Policy.Password("kriis", "frostwyrm9") == null && Policy.Password("kriis", "frost9wyr") != null && Policy.Name("abc") != null);
+            Check("rules: bad block rejected, nothing changed", Rules.Apply(new Dictionary<string, object> { ["password_min"] = 99L }, "test") != null && Rules.PwMin == 10);
+            Check("rules: non-bool flag rejected", Rules.Apply(new Dictionary<string, object> { ["password_not_name"] = "yes" }, "test") != null);
+            Check("rules: min above max rejected", Rules.Apply(new Dictionary<string, object> { ["password_min"] = 12L, ["password_max"] = 9L }, "test") != null);
+            Check("rules: live facts.json values restore", Rules.Apply(new Dictionary<string, object> { ["name_min"] = 3L, ["password_min"] = 8L, ["password_needs_digit_or_symbol"] = true,
+                ["password_hint"] = "8-16 characters with a letter and a digit or symbol; no spaces; not your account name (capitals don't count - the game ignores case)" }, "test") == null && Rules.PwMin == 8);
             // v1.5.2 ElvUI ships switched off, never overriding the player's choice
             var gr = Path.Combine(Path.GetTempPath(), "kl-defoff-" + Guid.NewGuid().ToString("N").Substring(0, 8));
             try
@@ -160,6 +173,12 @@ namespace KriisLauncher
             var (c, b) = Get("/api/wow/public");
             Check("public status answers", c == 200, "HTTP " + c);
             Check("facts.json loads and validates", Facts.Refresh() && Facts.Source == "server", $"realm {App.Realm} login {App.LoginPort} world {App.WorldPort}");
+            Check("account_rules come from the server's facts.json", Rules.Source == "server", $"name {Rules.NameMin}-{Rules.NameMax}, password {Rules.PwMin}-{Rules.PwMax}");
+            // resend for an account that doesn't exist / wrong password must not succeed (and must not say which)
+            var (cr, br) = Post("/api/wow/register", new Dictionary<string, object> { ["resend"] = true, ["user"] = "zz9notauser", ["pass"] = "wrong1234x" });
+            if (cr == 404 || (cr == 401 && br.Contains("GM"))) Skip("resend refuses unknown account", "register not live here");
+            else if (cr == 429) Skip("resend refuses unknown account", "rate limited");
+            else Check("resend refuses unknown account / wrong password", cr >= 400 && cr < 500 || (cr == 200 && !br.ToLowerInvariant().Contains("sent")), "HTTP " + cr + " " + Err(br));
 
             // account data needs a session
             (c, b) = Post("/api/wow/me/info", null);
