@@ -11,7 +11,7 @@ A small Windows launcher for **World of Warcraft 3.3.5a (Wrath of the Lich King)
 
 | Tab | What it does |
 |---|---|
-| **Install game** | Realm status, game folder, HD pack on/off, **Install / Update** (downloads only missing or changed files, each checked by SHA-256), **Check files**, Stop, **PLAY**. An **invite code** field is used only outside the home network. |
+| **Install game** | Realm status, game folder, HD pack on/off, **Install / Update** (downloads only missing or changed files, each checked by SHA-256), **Check files**, Stop, **PLAY**. An **invite code** field is used only outside the home network. **Log me in when I press PLAY** (on by default, 1.7.0): with a saved sign-in, PLAY logs in for you (see Auto-login). |
 | **Configure** | Checks Wow.exe (3.3.5.12340), `realmlist.wtf`, the 4 GB patch, Vulkan and `Config.wtf`. Buttons: **Fix realm list**, **Check connection** (login 3724, world 8085, web), **Game icon on desktop**, **Launcher icon on desktop**. Options: **4 GB memory patch** and **Vulkan (DXVK 3.2)** on/off. Eight `Config.wtf` tweaks (windowed fullscreen, fps caps, view distance, 16x anisotropic, skip intro, add-on version check, EULA screens, locale/realm). |
 | **Account** | Signed out: **Sign in** (with *Forgot your password?*), **Register** (account name + a separate email used only for password resets) and **Reset password** (email code -> new password). Signed in: **Characters** and **Change password**, Refresh, Sign out. Sign-in works at home or over Tailscale only; Register and Reset work anywhere (an invite code is needed from outside). |
 | **Add-ons** | Comes after Account (you need an account and a character first). Turn add-ons on or off **per character** (`WTF\Account\<acct>\<realm>\<char>\AddOns.txt`), or for all of an account's characters. **ElvUI ships switched off** (it replaces the whole UI and overlaps Bagnon): after every update and before Play the launcher writes `ElvUI: disabled` (and each `ElvUI_*` folder) for characters whose file doesn't mention it yet. Tick it to opt in; the launcher never changes a choice you made. |
@@ -72,3 +72,18 @@ Part of [kriis-wow-335a](https://github.com/kriis-wow-335a), which also mirrors 
 walks every tab and account screen with test values typed by code (nothing is submitted), saves one PNG per screen at the
 real display scaling and checks every visible text for clipping. `report.txt` in the folder; exit 0 = all screens fit.
 Run it with `--test` before every release.
+
+## Auto-login (1.7.0)
+
+Chris, 2026-12-05: "make the wow launcher play automatically login". With **Save my sign-in** ticked (Sign in at home, or
+Register anywhere) and **Log me in when I press PLAY** ticked, PLAY writes `accountName` into `Config.wtf` (only if it differs),
+starts the game, waits for the window, then reads which glue screen the 3.3.5a client shows (a text field at 0x00B6A9E0 in
+Wow.exe 12340 - read only, never written). When it says `login` it posts the saved password and Enter to that window
+(PostMessage, so no global keystrokes), then waits for the screen to change: "Logged in - pick your character", or a
+plain message saying to log in yourself. Never runs into a game that was already open, and sends nothing if the login screen
+does not show within 90 s. The password is decrypted (DPAPI) only for that moment and never logged.
+
+Test: `KriisLauncher.exe --autologin-probe <game folder> <out folder>` starts the game with the made-up account
+`kriisprobe`, types a dummy password + Enter (the server refuses it - one failed login, no real account), saves
+`1-login.png`, `2-typed.png`, `3-after-enter.png` + `probe.txt`, closes the game and restores `accountName`. Exit 0 =
+the login screen was seen, the typing landed and the refusal kept it on the login screen. Not run while Wow.exe is open.

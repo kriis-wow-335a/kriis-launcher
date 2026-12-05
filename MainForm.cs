@@ -1,4 +1,4 @@
-// MainForm.cs - Kriis Launcher window. Tabs: Install game | Configure | Add-ons | Account | Links.
+﻿// MainForm.cs - Kriis Launcher window. Tabs: Install game | Configure | Add-ons | Account | Links.
 // Chris 2026-12-02: "add a tab after install game to configure with spots to check configuration in files, check connection and
 // add link on the desktop. Add a tab after Addons for Account with stuff like register and login and information for the account(s)"
 // and "add options in the installer to add the vulkan changes and other tweaks".
@@ -34,10 +34,63 @@ namespace KriisLauncher
             Application.SetCompatibleTextRenderingDefault(false);
             // --shot <folder>: non-interactive screen test - PNG per screen + clipping check (no server start-up, nothing submitted)
             if (args.Length >= 2 && args[0] == "--shot") return MainForm.Shots(args[1]);
+            // --autologin-probe <game folder> <out folder>: starts the game, logs the glue screens, types a DUMMY password for the
+            // non-existent account "kriisprobe" + Enter (expects a refusal), PNG of each step, closes the game, restores accountName
+            if (args.Length >= 3 && args[0] == "--autologin-probe") return AutoLoginProbe(args[1], args[2]);
             Application.ThreadException += (s, e) => { App.Log("UI error: " + e.Exception); MessageBox.Show(e.Exception.Message, "Kriis Launcher"); };
             App.Log("=== Kriis Launcher " + App.Version + " started ===");
             Application.Run(new MainForm(args));
             return 0;
+        }
+
+        static int AutoLoginProbe(string root, string outDir)
+        {
+            Directory.CreateDirectory(outDir);
+            var o = new List<string> { "autologin-probe " + App.Version + " " + DateTime.Now.ToString("s") + " " + root };
+            var t0 = DateTime.Now; string T() => ((DateTime.Now - t0).TotalSeconds).ToString("0.0").PadLeft(5) + "s ";
+            if (Process.GetProcessesByName("Wow").Length > 0) { o.Add("Wow.exe is already running - not touching it"); File.WriteAllLines(Path.Combine(outDir, "probe.txt"), o); return 3; }
+            var cfg = Game.ReadConfig(root);
+            string had = cfg.TryGetValue("accountName", out var a) ? a : "";
+            Process p = null; int rc = 1;
+            void Shot(string name, IntPtr w)
+            {
+                try
+                {
+                    var r = System.Windows.Forms.Screen.FromHandle(w).Bounds;
+                    using var bmp = new Bitmap(r.Width, r.Height);
+                    using (var g = Graphics.FromImage(bmp)) g.CopyFromScreen(r.Location, Point.Empty, r.Size);
+                    bmp.Save(Path.Combine(outDir, name + ".png"), System.Drawing.Imaging.ImageFormat.Png);
+                    o.Add(T() + "shot " + name + ".png");
+                }
+                catch (Exception e) { o.Add(T() + "shot failed: " + e.Message); }
+            }
+            try
+            {
+                Game.WriteConfig(root, new Dictionary<string, string> { ["accountName"] = "kriisprobe" });
+                p = Process.Start(new ProcessStartInfo(Path.Combine(root, "Wow.exe")) { WorkingDirectory = root, UseShellExecute = true });
+                var w = AutoLogin.Window(p, 90000);
+                o.Add(T() + "window " + (w == IntPtr.Zero ? "NONE" : "0x" + w.ToString("X")));
+                if (w == IntPtr.Zero) return rc = 1;
+                var s = AutoLogin.WaitScreen(p, "login", false, 90000, x => o.Add(T() + "screen: " + x));
+                if (s != "login") { o.Add(T() + "login screen never seen"); Shot("1-no-login", w); return rc = 1; }
+                Thread.Sleep(1200);
+                Shot("1-login", w);
+                AutoLogin.Type(w, "probe-not-a-password1");
+                Thread.Sleep(500); Shot("2-typed", w);
+                AutoLogin.Enter(w); o.Add(T() + "enter sent");
+                var after = AutoLogin.WaitScreen(p, "login", true, 10000, x => o.Add(T() + "screen: " + x));
+                Shot("3-after-enter", w);
+                o.Add(T() + "after Enter: " + (after ?? "(unreadable)") + " (expected: still login, with a refusal message)");
+                rc = after == "login" ? 0 : 2;
+            }
+            catch (Exception e) { o.Add("EXCEPTION " + e); rc = 2; }
+            finally
+            {
+                try { if (p != null && !p.HasExited) { p.Kill(); p.WaitForExit(10000); o.Add(T() + "game closed"); } } catch (Exception e) { o.Add("kill: " + e.Message); }
+                try { Game.WriteConfig(root, new Dictionary<string, string> { ["accountName"] = had }); o.Add("accountName restored to '" + had + "'"); } catch (Exception e) { o.Add("restore: " + e.Message); }
+                File.WriteAllLines(Path.Combine(outDir, "probe.txt"), o);
+            }
+            return rc;
         }
 
         static int TrySync(string root, string report, int n)
@@ -111,7 +164,7 @@ namespace KriisLauncher
         CancellationTokenSource cts;
 
         // install tab
-        Label lblRealm, lblStatus; TextBox txtPath, txtInvite; CheckBox chkHD, chkAuto; bool busy; Button btnSync, btnCheck, btnStop, btnPlay; ProgressBar bar;
+        Label lblRealm, lblStatus; TextBox txtPath, txtInvite; CheckBox chkHD, chkAuto, chkLogin; bool busy; Button btnSync, btnCheck, btnStop, btnPlay; ProgressBar bar;
         // configure tab
         ListView lvChecks; CheckBox chkLaa, chkVulkan; CheckedListBox tweaks; Label lblCfg;
         // add-ons tab
@@ -292,7 +345,11 @@ namespace KriisLauncher
             lblStatus.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             chkAuto = new CheckBox { Text = "Keep the launcher and the game up to date automatically", Location = new Point(14, 276), AutoSize = true, Checked = settings.auto };
             p.Controls.Add(chkAuto);
-            var help = Lbl("Already have a 3.3.5a folder? Browse to it - only missing or changed files are downloaded. Nothing is ever deleted: a replaced file is kept in an 'archive' folder, and your WTF settings are left alone. Next: the Configure tab (realm, Vulkan, tweaks, desktop link) and the Account tab (register, sign in).", 14, 306, 648, 80);
+            // v1.7: auto-login on PLAY with the saved sign-in
+            chkLogin = new CheckBox { Text = "Log me in when I press PLAY (uses the saved sign-in from the Account tab)", Location = new Point(14, 302), AutoSize = true, Checked = settings.autoLogin };
+            chkLogin.CheckedChanged += (s, e) => { settings.autoLogin = chkLogin.Checked; settings.Save(); };
+            p.Controls.Add(chkLogin);
+            var help = Lbl("Already have a 3.3.5a folder? Browse to it - only missing or changed files are downloaded. Nothing is ever deleted: a replaced file is kept in an 'archive' folder, and your WTF settings are left alone. Next: the Configure tab (realm, Vulkan, tweaks, desktop link) and the Account tab (register, sign in).", 14, 332, 648, 80);
             help.ForeColor = Color.DimGray; help.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             p.Controls.AddRange(new Control[] { lblRealm, lblPath, txtPath, btnBrowse, chkHD, btnSync, btnCheck, btnStop, btnPlay, bar, lblStatus, help });
 
@@ -368,9 +425,31 @@ namespace KriisLauncher
             try { Game.SetRealm(GamePath); } catch (Exception ex) { App.Log("realm set failed: " + ex.Message); }
             try { Game.ApplyDefaultOff(GamePath); } catch (Exception ex) { App.Log("default-off: " + ex.Message); }
             SaveSettings();
-            Process.Start(new ProcessStartInfo(exe) { WorkingDirectory = GamePath, UseShellExecute = true });
-            lblStatus.Text = "Starting the game... log in with your Kriis account name (not an email address).";
-            App.Log("PLAY " + exe);
+            // v1.7: auto-login - only with a saved sign-in, and never into a game that was already running
+            bool already = GameRunning();
+            string user = settings.saveLogin ? settings.savedUser : "";
+            bool auto = chkLogin.Checked && !already && user != "" && settings.savedPass != "";
+            if (auto)
+                try { var c = Game.ReadConfig(GamePath); if (!c.TryGetValue("accountName", out var an) || !an.Equals(user, StringComparison.OrdinalIgnoreCase)) Game.WriteConfig(GamePath, new Dictionary<string, string> { ["accountName"] = user }); }
+                catch (Exception ex) { App.Log("accountName: " + ex.Message); auto = false; }
+            var proc = Process.Start(new ProcessStartInfo(exe) { WorkingDirectory = GamePath, UseShellExecute = true });
+            App.Log("PLAY " + exe + (auto ? " (auto-login " + user + ")" : ""));
+            if (!auto || proc == null)
+            {
+                lblStatus.Text = "Starting the game... log in with your Kriis account name (not an email address)."
+                    + (chkLogin.Checked && !already && user == "" ? " Tip: sign in on the Account tab with 'Save my sign-in' ticked and PLAY logs you in next time." : "");
+                return;
+            }
+            lblStatus.Text = "Starting the game - logging you in as " + user + "...";
+            string blob = settings.savedPass;
+            var msg = await Task.Run(() =>
+            {
+                var pw = Secret.Unprotect(blob);
+                if (pw == "") return "Could not read the saved password - log in yourself, then sign in again on the Account tab.";
+                return AutoLogin.Run(proc, pw, m => BeginInvoke((Action)(() => lblStatus.Text = m)));
+            });
+            lblStatus.Text = msg;
+            App.Log("auto-login: " + msg);
         }
 
         async Task RefreshRealm()
@@ -865,6 +944,7 @@ namespace KriisLauncher
                 var j = await Task.Run(() => api.Call("/api/wow/register", body));
                 lblReg.Text = "";
                 if (inv != "") { txtInvite.Text = inv; SaveSettings(); }   // v1.1: the same code unlocks game files from outside
+                if (chkSave.Checked) RememberLogin(u, pw);   // v1.7: so PLAY can log a new player in (Sign in is home-network only)
                 tUser.Text = u; tPass.Clear();
                 App.Log("registered " + u + (j.TryGetValue("verify", out var v) && v is bool vb && vb ? " (waiting for email confirmation)" : ""));
                 if (j.TryGetValue("verify", out var vv) && vv is bool need && need)

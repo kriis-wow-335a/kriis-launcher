@@ -133,6 +133,7 @@ namespace KriisLauncher
         public string invite = "";   // v1.1: invite code for players outside the home network
         public bool auto = true;     // v1.3: keep the launcher and game up to date automatically
         public bool saveLogin;       // v1.4: "Save my sign-in" ticked
+        public bool autoLogin = true;   // v1.7: PLAY logs in with the saved sign-in
         public string savedUser = "", savedPass = "";   // savedPass = DPAPI (CurrentUser) blob, base64 - never plain text
         static string File_ => Path.Combine(App.Dir, "settings.json");
 
@@ -150,6 +151,7 @@ namespace KriisLauncher
                     if (d.ContainsKey("saveLogin") && d["saveLogin"] is bool sl) s.saveLogin = sl;
                     s.savedUser = App.Str(d, "savedUser"); s.savedPass = App.Str(d, "savedPass");
                     if (d.ContainsKey("auto") && d["auto"] is bool au) s.auto = au;
+                    if (d.ContainsKey("autoLogin") && d["autoLogin"] is bool al) s.autoLogin = al;
                 }
             }
             catch { }
@@ -161,7 +163,7 @@ namespace KriisLauncher
             try
             {
                 Directory.CreateDirectory(App.Dir);
-                File.WriteAllText(File_, App.Json().Serialize(new Dictionary<string, object> { ["path"] = path, ["hd"] = hd, ["invite"] = invite, ["auto"] = auto, ["saveLogin"] = saveLogin, ["savedUser"] = savedUser, ["savedPass"] = savedPass }), Encoding.ASCII);
+                File.WriteAllText(File_, App.Json().Serialize(new Dictionary<string, object> { ["path"] = path, ["hd"] = hd, ["invite"] = invite, ["auto"] = auto, ["autoLogin"] = autoLogin, ["saveLogin"] = saveLogin, ["savedUser"] = savedUser, ["savedPass"] = savedPass }), Encoding.ASCII);
             }
             catch (Exception e) { App.Log("settings save failed: " + e.Message); }
         }
@@ -885,5 +887,95 @@ namespace KriisLauncher
 
         public static bool AllOk(string user, string email, string pw, string pw2) =>
             Name(user) == null && Email(email) == null && Password(user, pw) == null && !string.IsNullOrEmpty(pw) && pw == pw2;
+    }
+
+    // v1.7: log in for the player after PLAY (Chris 2026-12-05: "make the wow launcher play automatically login").
+    // Uses the saved sign-in (DPAPI) only. How: wait for the game window, read which glue screen the 3.3.5a client shows
+    // (a text field inside Wow.exe - read only, never written), and once it says "login" post the password characters and
+    // Enter to that window (PostMessage - no global keystrokes, so typing elsewhere is never hit). The account name is
+    // already in the box (Config.wtf accountName). Nothing is sent if the login screen does not show within the time limit.
+    static class AutoLogin
+    {
+        [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern bool ReadProcessMemory(IntPtr h, IntPtr addr, byte[] buf, int size, out IntPtr read);
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+        const uint WM_KEYDOWN = 0x100, WM_KEYUP = 0x101, WM_CHAR = 0x102, VM_READ = 0x10, QUERY_LIMITED = 0x1000;
+        const int GlueScreen = 0x00B6A9E0;   // 3.3.5a 12340: name of the current glue screen ("login", "charselect", ...)
+
+        // the glue screen name, or null when it can't be read (process gone, other build)
+        public static string Screen(Process p)
+        {
+            IntPtr h = IntPtr.Zero;
+            try
+            {
+                if (p.HasExited) return null;
+                h = OpenProcess(VM_READ | QUERY_LIMITED, false, p.Id);
+                if (h == IntPtr.Zero) return null;
+                var b = new byte[24];
+                if (!ReadProcessMemory(h, new IntPtr(GlueScreen), b, b.Length, out var n) || n.ToInt64() == 0) return null;
+                int len = Array.IndexOf(b, (byte)0); if (len < 0) len = b.Length;
+                var s = Encoding.ASCII.GetString(b, 0, len);
+                return s.All(c => c >= 'a' && c <= 'z') ? s : null;   // only plain lower-case screen names count
+            }
+            catch { return null; }
+            finally { if (h != IntPtr.Zero) CloseHandle(h); }
+        }
+
+        public static IntPtr Window(Process p, int ms)
+        {
+            var end = DateTime.Now.AddMilliseconds(ms);
+            while (DateTime.Now < end)
+            {
+                try { if (p.HasExited) return IntPtr.Zero; p.Refresh(); if (p.MainWindowHandle != IntPtr.Zero) return p.MainWindowHandle; } catch { }
+                Thread.Sleep(250);
+            }
+            return IntPtr.Zero;
+        }
+
+        // waits until the screen is (or, with not=true, stops being) `want`; returns the last screen seen
+        public static string WaitScreen(Process p, string want, bool not, int ms, Action<string> seen = null)
+        {
+            var end = DateTime.Now.AddMilliseconds(ms); string last = null;
+            while (DateTime.Now < end)
+            {
+                var s = Screen(p);
+                if (s != last) { last = s; seen?.Invoke(s ?? "(unreadable)"); }
+                if (s != null && (s == want) != not) return s;
+                try { if (p.HasExited) return null; } catch { return null; }
+                Thread.Sleep(250);
+            }
+            return last;
+        }
+
+        public static void Type(IntPtr w, string text)
+        {
+            foreach (var c in text) { PostMessage(w, WM_CHAR, new IntPtr(c), new IntPtr(1)); Thread.Sleep(20); }
+        }
+
+        public static void Enter(IntPtr w)
+        {
+            PostMessage(w, WM_KEYDOWN, new IntPtr(0x0D), new IntPtr(0x001C0001));
+            Thread.Sleep(30);
+            PostMessage(w, WM_KEYUP, new IntPtr(0x0D), unchecked(new IntPtr((int)0xC01C0001)));
+        }
+
+        // full run for PLAY: returns a line for the status bar
+        public static string Run(Process p, string password, Action<string> status)
+        {
+            var w = Window(p, 90000);
+            if (w == IntPtr.Zero) return "The game window did not appear - log in yourself.";
+            status("Waiting for the login screen...");
+            var s = WaitScreen(p, "login", false, 90000);
+            if (s != "login") return s == null ? "Could not see the game's login screen - log in yourself." : "The game is showing '" + s + "', not the login screen - log in yourself.";
+            Thread.Sleep(1200);   // let the screen finish opening (it focuses the password box last)
+            if (Screen(p) != "login") return "The login screen closed - log in yourself.";
+            w = p.MainWindowHandle != IntPtr.Zero ? p.MainWindowHandle : w;
+            status("Logging you in...");
+            Type(w, password); Enter(w);
+            var after = WaitScreen(p, "login", true, 30000);
+            if (after != null && after != "login") return "Logged in - pick your character.";
+            return "The game is still on the login screen - check the message there (wrong password? confirm your email?).";
+        }
     }
 }
