@@ -164,7 +164,7 @@ namespace KriisLauncher
         CancellationTokenSource cts;
 
         // install tab
-        Label lblRealm, lblStatus; TextBox txtPath, txtInvite; CheckBox chkHD, chkAuto, chkLogin; bool busy; Button btnSync, btnCheck, btnStop, btnPlay; ProgressBar bar;
+        Label lblRealm, lblStatus; TextBox txtPath, txtInvite; CheckBox chkHD, chkAuto, chkLogin; Label lblPlay; bool busy; Button btnSync, btnCheck, btnStop, btnPlay; ProgressBar bar;
         // configure tab
         ListView lvChecks; CheckBox chkLaa, chkVulkan; CheckedListBox tweaks; Label lblCfg;
         // add-ons tab
@@ -223,6 +223,8 @@ namespace KriisLauncher
             int startTab = args == null ? -1 : Array.IndexOf(args, "--tab");
             if (startTab >= 0 && startTab + 1 < args.Length && int.TryParse(args[startTab + 1], out var ti) && ti >= 0 && ti < tabs.TabCount)
                 Shown += (s, e) => tabs.SelectedIndex = ti;
+            else if (File.Exists(Path.Combine(GamePath, "Wow.exe")))
+                Shown += (s, e) => tabs.SelectedTab = tAcct;   // v1.7.1: game installed -> open where PLAY is
             tabs.SelectedIndexChanged += (s, e) =>
             {
                 if (tabs.SelectedTab == tCfg) RunChecks();
@@ -339,19 +341,24 @@ namespace KriisLauncher
             btnSync = Btn("Install / Update", 14, 142, 150, 40);
             btnCheck = Btn("Check files", 172, 142, 120, 40);
             btnStop = Btn("Stop", 300, 142, 80, 40); btnStop.Enabled = false;
-            btnPlay = new Button { Text = "PLAY", Location = new Point(512, 136), Size = new Size(150, 52), BackColor = Ice, ForeColor = Color.White, FlatStyle = FlatStyle.Flat, Font = new Font("Segoe UI", 13F, FontStyle.Bold), Anchor = AnchorStyles.Top | AnchorStyles.Right };
+            btnPlay = new Button { Text = "PLAY", Location = new Point(530, 362), Size = new Size(150, 52), BackColor = Ice, ForeColor = Color.White, FlatStyle = FlatStyle.Flat, Font = new Font("Segoe UI", 13F, FontStyle.Bold), Anchor = AnchorStyles.Bottom | AnchorStyles.Right };
             bar = new ProgressBar { Location = new Point(14, 200), Size = new Size(648, 20), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right };
             lblStatus = Lbl("Press Check files to see what is needed, or Install / Update to get the game (about 20 GB the first time).", 14, 228, 648, 44);
             lblStatus.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
             chkAuto = new CheckBox { Text = "Keep the launcher and the game up to date automatically", Location = new Point(14, 276), AutoSize = true, Checked = settings.auto };
             p.Controls.Add(chkAuto);
             // v1.7: auto-login on PLAY with the saved sign-in
-            chkLogin = new CheckBox { Text = "Log me in when I press PLAY (uses the saved sign-in from the Account tab)", Location = new Point(14, 302), AutoSize = true, Checked = settings.autoLogin };
+            // v1.7.1 (Chris: "Move the play button to the Account tab to be more consistent"): PLAY, the auto-login box and the
+            // play status live on the Account tab; they are created here because SetBusy/Play use them from the start
+            chkLogin = new CheckBox { Text = "Log me in when I press PLAY", Location = new Point(210, 368), AutoSize = true, Checked = settings.autoLogin, Anchor = AnchorStyles.Bottom | AnchorStyles.Left };
+            new ToolTip().SetToolTip(chkLogin, "Uses the sign-in saved with 'Save my sign-in' (encrypted, this PC only).");
             chkLogin.CheckedChanged += (s, e) => { settings.autoLogin = chkLogin.Checked; settings.Save(); };
-            p.Controls.Add(chkLogin);
-            var help = Lbl("Already have a 3.3.5a folder? Browse to it - only missing or changed files are downloaded. Nothing is ever deleted: a replaced file is kept in an 'archive' folder, and your WTF settings are left alone. Next: the Configure tab (realm, Vulkan, tweaks, desktop link) and the Account tab (register, sign in).", 14, 332, 648, 80);
+            lblPlay = Lbl("", 10, 412, 510, 30); lblPlay.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
+            var playHint = Hint("PLAY is on the Account tab.", 402, 152, 260, 22); playHint.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            p.Controls.Add(playHint);
+            var help = Lbl("Already have a 3.3.5a folder? Browse to it - only missing or changed files are downloaded. Nothing is ever deleted: a replaced file is kept in an 'archive' folder, and your WTF settings are left alone. Next: the Configure tab (realm, Vulkan, tweaks, desktop link) and the Account tab (register, sign in, PLAY).", 14, 306, 648, 80);
             help.ForeColor = Color.DimGray; help.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-            p.Controls.AddRange(new Control[] { lblRealm, lblPath, txtPath, btnBrowse, chkHD, btnSync, btnCheck, btnStop, btnPlay, bar, lblStatus, help });
+            p.Controls.AddRange(new Control[] { lblRealm, lblPath, txtPath, btnBrowse, chkHD, btnSync, btnCheck, btnStop, bar, lblStatus, help });
 
             btnBrowse.Click += (s, e) =>
             {
@@ -376,7 +383,7 @@ namespace KriisLauncher
             var r = await Task.Run(() => Sync.Run(root, noHD, checkOnly, (pct, msg) => BeginInvoke((Action)(() =>
             {
                 if (pct >= 0) bar.Value = Math.Max(0, Math.Min(100, pct));
-                if (msg != null) lblStatus.Text = msg;
+                if (msg != null) lblStatus.Text = lblPlay.Text = msg;
             })), token));
             SetBusy(false);
             if (r.Error == null && !checkOnly && !r.Cancelled) { try { Game.SetRealm(root); } catch { } }
@@ -436,19 +443,20 @@ namespace KriisLauncher
             App.Log("PLAY " + exe + (auto ? " (auto-login " + user + ")" : ""));
             if (!auto || proc == null)
             {
-                lblStatus.Text = "Starting the game... log in with your Kriis account name (not an email address)."
-                    + (chkLogin.Checked && !already && user == "" ? " Tip: sign in on the Account tab with 'Save my sign-in' ticked and PLAY logs you in next time." : "");
+                lblStatus.Text = lblPlay.Text = already ? "The game is already open - switch to it (auto-login only runs when PLAY starts the game)."
+                    : "Starting the game... log in with your Kriis account name (not an email address)."
+                    + (chkLogin.Checked && user == "" ? " Tip: sign in with 'Save my sign-in' ticked and PLAY logs you in next time." : "");
                 return;
             }
-            lblStatus.Text = "Starting the game - logging you in as " + user + "...";
+            lblStatus.Text = lblPlay.Text = "Starting the game - logging you in as " + user + "...";
             string blob = settings.savedPass;
             var msg = await Task.Run(() =>
             {
                 var pw = Secret.Unprotect(blob);
                 if (pw == "") return "Could not read the saved password - log in yourself, then sign in again on the Account tab.";
-                return AutoLogin.Run(proc, pw, m => BeginInvoke((Action)(() => lblStatus.Text = m)));
+                return AutoLogin.Run(proc, pw, m => BeginInvoke((Action)(() => lblStatus.Text = lblPlay.Text = m)));
             });
-            lblStatus.Text = msg;
+            lblStatus.Text = lblPlay.Text = msg;
             App.Log("auto-login: " + msg);
         }
 
@@ -718,8 +726,8 @@ namespace KriisLauncher
         void BuildAccount(TabPage p)
         {
             // ---- signed out: Sign in | Register ----
-            pnlOut = new Panel { Dock = DockStyle.Fill, Size = new Size(688, 392) };
-            acctOutTabs = new TabControl { Location = new Point(8, 8), Size = new Size(672, 380), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom };
+            pnlOut = new Panel { Dock = DockStyle.Fill, Size = new Size(688, 356) };
+            acctOutTabs = new TabControl { Location = new Point(8, 8), Size = new Size(672, 344), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom };
             // v1.2 (Chris: "reasonable minimum password requirements and email/account name separation. create ability to send a
             // password reset"): Register asks for an email that is NOT the account name; a Reset password tab sends a code by email.
             var tIn = new TabPage("Sign in"); var tReg = new TabPage("Register"); tReset = new TabPage("Reset password");
@@ -795,11 +803,11 @@ namespace KriisLauncher
             AcceptButtonFor(xPass2, btnReset);
 
             // ---- signed in: account header, Characters | Change password, Sign out ----
-            pnlIn = new Panel { Dock = DockStyle.Fill, Visible = false, Size = new Size(688, 392) };
+            pnlIn = new Panel { Dock = DockStyle.Fill, Visible = false, Size = new Size(688, 356) };
             lblAcct = Lbl("", 12, 12, 450, 24); lblAcct.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right; lblAcct.Font = new Font(Font.FontFamily, 11F, FontStyle.Bold); lblAcct.ForeColor = Ice;
             btnLogout = Btn("Sign out", 578, 8, 100, 30); btnLogout.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             var btnRefresh = Btn("Refresh", 472, 8, 100, 30); btnRefresh.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-            var inTabs = new TabControl { Location = new Point(8, 44), Size = new Size(672, 340), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom };
+            var inTabs = new TabControl { Location = new Point(8, 44), Size = new Size(672, 304), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom };
             var tChars = new TabPage("Characters"); var tPw = new TabPage("Change password");
             inTabs.TabPages.AddRange(new[] { tChars, tPw });
             lvChars = new ListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true };
@@ -813,11 +821,10 @@ namespace KriisLauncher
             tPw.Controls.AddRange(new Control[] { tOld, tNew, tNew2, btnPw, Hint("Password: " + Rules.PasswordHint + ". Works in the game straight away.", 20, 180, 620, 44) });
             pnlIn.Controls.AddRange(new Control[] { lblAcct, btnRefresh, btnLogout, inTabs });
 
-            var btnDash = Btn("Open the web dashboard", 10, 398, 190, 30); btnDash.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
-            var note = Hint("Passwords are kept only if you tick \"Save my sign-in\" (encrypted).", 210, 405, 470, 22); note.AutoSize = true; note.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
-            var host = new Panel { Location = new Point(0, 0), Size = new Size(688, 392), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom };
+            var btnDash = Btn("Open the web dashboard", 10, 364, 190, 30); btnDash.Anchor = AnchorStyles.Bottom | AnchorStyles.Left;
+            var host = new Panel { Location = new Point(0, 0), Size = new Size(688, 356), Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Bottom };
             host.Controls.AddRange(new Control[] { pnlOut, pnlIn });
-            p.Controls.AddRange(new Control[] { host, btnDash, note });
+            p.Controls.AddRange(new Control[] { host, btnDash, chkLogin, btnPlay, lblPlay });
 
             AcceptButtonFor(tPass, btnLogin);
             AcceptButtonFor(rInvite, btnReg);
